@@ -20,7 +20,7 @@ public:
 
 	//void AddModel(Model model);
 	void AddModelInstance(Model& model, Transform& transform);
-	void AddModelInstances(Model& model, std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>>& transformBuffers);
+	void AddModelInstances(Model& model, std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>>& transforms);
 	//void RemoveModelInstance(ModelInstance& object);
 	void ClearScene();
 

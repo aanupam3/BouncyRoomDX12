@@ -11,6 +11,9 @@ public:
 
 	ComPtr<ID3D12Resource> VPMatrixResource{};
 
+	const float NearPlane{ 0.01f }; // near clipping plane
+	const float FarPlane{ 1000.0f }; // far clipping plane
+
 	std::array<float, MATRIX4X4_NUMELEMENTS>& GetVPMatrixBuffer() { return m_vpMatrixBuffer; }
 	const DirectX::XMMATRIX& GetProjectionMatrix() { return m_projectionMatrix; }
 	const Transform& GetTransform() { return m_transform; }

@@ -8,7 +8,7 @@ public:
 	BenchmarkingApplication(std::shared_ptr<Benchmarker> benchmarker);
 	bool Init(Scene&) override;
 	bool Update(Scene&) override;
-	bool Shutdown() override;
+	bool Shutdown(Scene&) override;
 
 	int CalculateNewNumObjects();
 	void SetScene(Scene& scene, int numBalls);

@@ -72,17 +72,20 @@ struct ColorFactors
 	float roughnessFactor{};
 };
 
+struct MeshPrimitiveLODSpecificData
+{
+	std::vector<D3D12_VERTEX_BUFFER_VIEW> VertexBufferViews{};
+	D3D12_INDEX_BUFFER_VIEW IndexBufferView{};
+	UINT NumIndices{};
+};
+
 struct MeshPrimitive
 {
 	std::vector<std::string> AttributeNames{};
-	std::vector<D3D12_VERTEX_BUFFER_VIEW> VertexBufferViews{};
-
-	D3D12_INDEX_BUFFER_VIEW IndexBufferView{};
-	UINT NumIndices{};
-
-	std::vector<Texture> Textures{};
+	std::vector<MeshPrimitiveLODSpecificData> LODSpecificData{};
 	std::vector<Shader> Shaders{};
 
+	std::vector<Texture> Textures{};
 	ColorFactors ColorFactorsData{};
 	ComPtr<ID3D12Resource> ColorFactorsResource{};
 
@@ -111,53 +114,94 @@ struct Mesh
 	int NodeIndex;
 };
 
-
-struct Instance
+struct ModelLODSpecificData
 {
-	Transform WorldTransform;
-	bool IsEnabled;
-	long Index;
+	std::string BinPath{};
+	ModelBinData* BinData{};
+	ComPtr<ID3D12Resource> BinResource{};
+	std::string GLTFPath{};
+	ModelGLTF::ModelJson ModelJson{};
 };
 
 class Model
 {
-private:
-	std::string m_modelBasePath{};
-	std::string m_glTFPath{};
-	std::string m_binPath{};
-
-	ModelGLTF::ModelJson* m_modelJson{};
-	ModelBinData* m_binData;
-
-	std::vector<Mesh> m_meshes{};
-	std::vector<Node> m_nodesModelSpace{};
-	//std::vector<Node> m_nodesWorldSpace{};
-
-	void ExtractDataFromGLTF();
-
-	void SetNodes();
-	void SetMeshes();
-
-	void SetMeshTexturesAndColors(int meshIndex, Mesh& mesh);
-	void SetMeshShaders(Mesh& mesh);
 public:
-	Model(std::string modelBasePath, std::string name = "");
-	void SetMeshVertexBufferViews(int meshIndex);
-	void SetMeshIndexBufferView(int meshIndex);
+	// Fields ------------------------------------------------------------------------------------------------------------------
+	const std::string ModelDirectoryPath{};
+	const std::string Name;
+	const int NumLODs;
+	const int NumInstances;
+	HANDLE DrawEvent{};
+	bool IsDrawing{};
+	bool IsLoaded{};
+
+	// Constructors/Destructors ------------------------------------------------------------------------------------------------------------------
+	Model(std::string modelBasePath, std::string name = "", int numLODs = 1, int numInstances = 1);
 	~Model();
+	Model(const Model&) = delete;
+	Model(Model&&) = default;
+	Model& operator=(const Model&) = delete;
+	Model& operator=(Model&&) = delete;
 
-	std::string Name;
-	std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>> WorldRootTransformBuffersAllInstances{};
-	ComPtr<ID3D12Resource> WorldRootTransformBuffersAllInstancesResource{};
+	// Functions
+	void SetLightsAndCamera(DirectX::XMFLOAT4 lightsAndCameraConstants[]) {
+		m_lightsAndCameraInfo[0] = lightsAndCameraConstants[0];
+		m_lightsAndCameraInfo[1] = lightsAndCameraConstants[1];
+	};
 
+	// Creators/Setters ------------------------------------------------------------------------------------------------------------------
+	//	 General
+	bool CreateCommandAllocators(ComPtr<ID3D12Device>& device, const int numFrameBuffers);
+	bool CreateCommandLists(ComPtr<ID3D12Device>& device);
+
+	//	 Mesh related
+	void SetMeshShaders(Mesh& mesh);
+	void SetMeshTexturesAndColors(int meshIndex, Mesh& mesh);
 	bool CreateRootSignature(MeshPrimitive& meshPrimitive, ComPtr<ID3D12Device>& device);
 	bool CreatePipelineStateObject(MeshPrimitive& meshPrimitive, ComPtr<ID3D12RootSignature> rootSignature, ComPtr<ID3D12Device>& device);
+	void SetMeshVertexBufferViews(int meshIndex);
+	void SetMeshIndexBufferView(int meshIndex);
 
-	// getters
-	const ModelGLTF::ModelJson* GetModelJson() const { return m_modelJson; }
-	const ModelBinData* GetBinData() const { return m_binData; }
+	// Getters ------------------------------------------------------------------------------------------------------------------
+	const ComPtr<ID3D12CommandAllocator> GetCommandAllocator(int frameBufferIndex) { return m_commandAllocators[frameBufferIndex]; }
+	const ComPtr<ID3D12GraphicsCommandList> GetCommandList() { return m_commandList; }
+
+	const ModelBinData* GetBinData(int LOD) const { return m_modelLODData[LOD].BinData; }
+	const ModelGLTF::ModelJson& GetModelJson(int LOD) const { return m_modelLODData[LOD].ModelJson; }
+	ComPtr<ID3D12Resource>& GetBinResource(int LOD) { return m_modelLODData[LOD].BinResource; }
+	std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>>& GetWorldTransformsAllInstancesAtLOD(int LOD) { return m_worldTransformsAllInstancesPerLOD[LOD]; }
+	ComPtr<ID3D12Resource>& GetWorldTransformsAllInstancesResourceAtLOD(int LOD) { return m_worldTransformsAllInstancesResourcePerLOD[LOD]; }
+	std::vector<std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>>>& GetWorldTransformsAllInstancesAllLODs() { return m_worldTransformsAllInstancesPerLOD; }
+
+	std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>>& GetWorldTransformsAllInstancesOverall() { return m_worldTransformsAllInstancesOverall; }
+
 	std::vector<Mesh>& GetMeshes() { return m_meshes; }
 	std::vector<Node>& GetNodesModelSpace() { return m_nodesModelSpace; }
 
-	ComPtr<ID3D12Resource> ModelBinResource;
+private:
+	// Fields ------------------------------------------------------------------------------------------------------------------
+
+	// LOD (Level of Detail). Convention here: Higher LOD number = lower vertex count. 
+	// So highest quality is LOD_0, then LOD_1, LOD_2, LOD_3 and so on getting progressively worse
+	std::vector<ModelLODSpecificData> m_modelLODData{}; // each index corresponds to LOD level
+
+	std::vector<DirectX::XMFLOAT4> m_lightsAndCameraInfo;
+
+	std::vector<ComPtr<ID3D12CommandAllocator>> m_commandAllocators{};
+	ComPtr<ID3D12GraphicsCommandList> m_commandList{};
+
+	std::vector<Mesh> m_meshes{};
+	std::vector<Node> m_nodesModelSpace{};
+
+	std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>> m_worldTransformsAllInstancesOverall{};
+	// LOD -> Instance -> TransformBuffer
+	std::vector<std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>>> m_worldTransformsAllInstancesPerLOD{};
+	std::vector <ComPtr<ID3D12Resource>> m_worldTransformsAllInstancesResourcePerLOD{};
+
+	const std::string m_lodAffixTerm{ "_LOD_" };
+
+	// Functions ------------------------------------------------------------------------------------------------------------------
+	void GenerateLODData(int numLODs);
+	void SetNodes();
+	void SetMeshes();
 };

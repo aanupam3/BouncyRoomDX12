@@ -3,25 +3,31 @@
 
 bool DefaultApplication::Init(Scene& scene)
 {
-	int numBalls = -1; //1500
-	std::cout << "\nEnter number of objects to render: ";
-	std::cin >> numBalls;
-	std::cout << "\n";
+	int numBalls = 100;
+	//int numBalls = -1;
 
-	if (numBalls <= 0)
+	if (numBalls < 0)
 	{
-		std::cout << "Invalid number of objects input, shutting down " << "\n";
-		return false;
+		std::cout << "\nEnter number of objects to render: ";
+		std::cin >> numBalls;
+		std::cout << "\n";
+
+		if (numBalls <= 0)
+		{
+			std::cout << "Invalid number of objects input, shutting down " << "\n";
+			return false;
+		}
 	}
 
 	const std::string roomBasePath{ "./models/simple_room/" };
 	const std::string objectBasePath{ "./models/tennis_ball/" };
+	//const std::string objectBasePath{ "./models/cube/" };
 
 	std::vector<Model>& models = scene.GetModels();
 	models.clear();
 	models.reserve(2);
-	models.emplace_back(roomBasePath, "SimpleRoom");
-	models.emplace_back(objectBasePath, "TennisBall");
+	models.emplace_back(roomBasePath, "SimpleRoom", 1);
+	models.emplace_back(objectBasePath, "TennisBall", 6, numBalls);
 
 	scene.LightPosition = { 0, 25, 0 };
 
@@ -32,6 +38,7 @@ bool DefaultApplication::Init(Scene& scene)
 
 	// Balls
 	Model& ballModel = models[1]; // hardcoding for now
+	ballModel.GetWorldTransformsAllInstancesOverall().reserve(numBalls);
 	std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>> ballTransformBuffers{ static_cast<UINT>(numBalls) };
 	for (int i = 0; i < numBalls; i++)
 	{
@@ -84,7 +91,7 @@ bool DefaultApplication::Update(Scene& scene)
 	return true;
 }
 
-bool DefaultApplication::Shutdown()
+bool DefaultApplication::Shutdown(Scene& scene)
 {
 	return true;
 }

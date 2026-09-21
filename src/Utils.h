@@ -13,6 +13,14 @@ typedef unsigned char byte;
 
 namespace Utils
 {
+	static double CalculateDistance(const DirectX::XMFLOAT3& p1, const DirectX::XMFLOAT3& p2)
+	{
+		DirectX::XMVECTOR a = DirectX::XMLoadFloat3(&p1);
+		DirectX::XMVECTOR b = DirectX::XMLoadFloat3(&p2);
+
+		return DirectX::XMVectorGetX(DirectX::XMVector3Length(DirectX::XMVectorSubtract(a, b)));
+	}
+
 	static double GetCurrentTimeMs()
 	{
 		return std::chrono::duration_cast<std::chrono::milliseconds>

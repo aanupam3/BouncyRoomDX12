@@ -10,10 +10,10 @@
 #include <dxgi1_4.h>
 #include <dxgidebug.h>
 #include <pix3.h>
+#include <thread>
 #include <wrl.h>
 
 using Microsoft::WRL::ComPtr;
-
 
 #pragma once
 class RenderingEngineD3D12 : public IRenderingEngine
@@ -26,9 +26,7 @@ public:
 
 	bool Init(Scene&) override;
 	bool Render(Scene&) override;
-	bool Shutdown() override;
-
-	size_t DescriptorHandleIncrementSizeCBVSRVUAV{};
+	bool Shutdown(Scene&) override;
 
 	GraphicsAPI GetRenderingEngineType() { return m_graphicsAPI; };
 
@@ -37,32 +35,42 @@ private:
 	RenderWindow& m_renderWindow;
 	GraphicsAPI& m_graphicsAPI; // currently only supports D3D12
 
+	size_t m_descriptorHandleIncrementSizeCBVSRVUAV{};
+
 	bool CreateBufferResource(ComPtr<ID3D12Resource>& bufferResource, size_t bufferSize);
-	bool CreateCommandAllocators();
-	bool CreateCommandList();
 	bool CreateCommandQueue();
 	bool CreateDepthStencilBuffer();
 	bool CreateDevice();
+	bool CreateCommonCommandAllocators();
+	bool CreateCommonCommandLists(int num);
 	bool ResetSceneForInstances(Scene& scene);
 	bool CreateFactory();
 	bool CreateFences();
+	bool CreatePipelineStatsQueryHeapAndResource(Benchmarker::GpuMetric& gpuMetric);
 	bool CreateRTVAndDescriptorHeap();
 	bool CreateSwapChain();
 	bool CreateTextureResource(Texture& texture);
+	bool CreateTimestampQueryHeapAndResource(Benchmarker::GpuMetric& gpuMetric);
 	void CreateViewport();
 	bool Reset();
+	int SelectModelLOD(DirectX::XMFLOAT3& cameraPosition, Model& model);
 	bool UploadBuffer(ID3D12Resource* bufferResource, byte* bufferData, size_t bufferSize);
-	bool UpdatePipeline(Scene&);
+	bool DrawModelInstances(Scene&, Model&);
 	bool UploadSceneData(Scene& scene);
 	bool UploadTexture(Texture& texture, bool useWriteToSubResource = true);
 	bool WaitForPreviousFrame();
 
+	std::vector<ID3D12CommandList*> m_allCommandLists{};
+	std::vector<std::thread> m_threads{};
 	int m_currentFrameIndex{};// current render target view we are on
-	const static int kFrameBufferCount = 3;
+	const static int kFrameBufferCount = 8;
+	const static int kNumCommonCommandLists = 2;
 
-	ComPtr<ID3D12CommandAllocator> m_commandAllocators[kFrameBufferCount]{};
+	int m_drawCompleteCounter{ 0 };
+
+	std::vector<ComPtr<ID3D12CommandAllocator>> m_commonCommandAllocators{};
+	std::vector<ComPtr<ID3D12GraphicsCommandList>> m_commonCommandLists{};
 	ComPtr<ID3D12CommandQueue> m_commandQueue{};
-	ComPtr<ID3D12GraphicsCommandList> m_commandList{};
 	ComPtr<ID3D12Resource> m_depthStencilBuffer{};
 	ComPtr<ID3D12DescriptorHeap> m_depthStencilDescriptorHeap{};
 	ComPtr<ID3D12Device> m_device{};

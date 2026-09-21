@@ -13,7 +13,7 @@ class IRenderingEngine
 public:
 	virtual bool Init(Scene&) = 0;
 	virtual bool Render(Scene&) = 0;
-	virtual bool Shutdown() = 0;
+	virtual bool Shutdown(Scene&) = 0;
 
 	virtual GraphicsAPI GetRenderingEngineType() = 0;
 };

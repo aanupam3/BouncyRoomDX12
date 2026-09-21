@@ -131,9 +131,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 	for (int i = 0; i < argc; ++i) { arguments[i] = argv[i]; }
 
 	bool isBenchmarking = (arguments[0] == L"--benchmark");
+	bool isFindingMaxObjects{ false };
+	/*if (argc >= 1)
+	{
+		isFindingMaxObjects = (arguments[1] == L"--findMaxObjects");
+	}*/
 	LocalFree(argv);
-	// ----------------------------------------------------------------------------------------------------------
-	// Initialization -----------------------------------------------------------------------------------------
+	// -----------------------------------------------------------------------------------------
+	// Initialization 
+	// -----------------------------------------------------------------------------------------
 	HWND hwnd = NULL;
 	RenderWindow renderWindow{ L"BouncyRoomDX12", L"Bounce Room Direct3D12", 1920, 1080, false, hwnd };
 	std::unique_ptr<IApplication> application;
@@ -148,9 +154,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 
 		std::cout << "----------------- BENCHMARKING ENABLED ------------------------";
 		benchmarker = std::make_shared<Benchmarker>(stabilizationFrameCount, measurementFrameCount);
-		application = std::make_unique<BenchmarkingApplication>(benchmarker);
 		simulationEngine = std::make_unique<SimulationEngine>(benchmarker);
 		renderingEngine = std::make_unique<RenderingEngineD3D12>(renderWindow, benchmarker);
+
+		if (isFindingMaxObjects)
+		{
+			application = std::make_unique<BenchmarkingApplication>(benchmarker);
+		}
+		else
+		{
+			application = std::make_unique<DefaultApplication>();
+		}
 	}
 	else
 	{
@@ -163,28 +177,28 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 
 	Scene mainScene{ renderWindow };
 
-	if (!InitializeWindow(hInstance, nShowCmd, renderWindow))
+	/*if (!InitializeWindow(hInstance, nShowCmd, renderWindow))
 	{
 		MessageBoxA(0, "Window Initialization - Failed",
 			"Error", MB_OK);
 		return 1;
-	}
+	}*/
 
 	if (!application->Init(mainScene))
 	{
 		MessageBoxA(0, "Failed to initialize Benchmarker",
 			"Error", MB_OK);
 		g_running = false;
-		application->Shutdown();
+		application->Shutdown(mainScene);
 		return 1;
 	}
 
-	if (!simulationEngine->Init(mainScene))
+	/*if (!simulationEngine->Init(mainScene))
 	{
 		MessageBoxA(0, "Failed to initialize Simulation Engine",
 			"Error", MB_OK);
 		g_running = false;
-		simulationEngine->Shutdown();
+		simulationEngine->Shutdown(mainScene);
 		return 1;
 	}
 
@@ -193,14 +207,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 		MessageBoxA(0, "Failed to initialize Rendering Engine",
 			"Error", MB_OK);
 		g_running = false;
-		renderingEngine->Shutdown();
+		renderingEngine->Shutdown(mainScene);
 		return 1;
-	}
+	}*/
 
 	SetForegroundWindow(GetConsoleWindow());
 
-	// -------------------------------------------------------------------------------------------------------------
-	// Main Loop ---------------------------------------------------------------------------------------------------
+	// -----------------------------------------------------------------------------------------------
+	// Main Loop
+	// ------------------------------------------------------------------------------------------------
 	MSG msg;
 	ZeroMemory(&msg, sizeof(MSG));
 
@@ -218,24 +233,44 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 			DispatchMessage(&msg);
 		}
 		else {
-			//PIXBeginEvent(PIX_COLOR(255, 0, 0), "ApplicationUpdate");
+
+			/*MEASURE_START(Benchmarker::CPU_TOTAL_FRAME_TIME, benchmarker);
+
+			MEASURE_START(Benchmarker::CPU_APPLICATION_UPDATE_TIME, benchmarker);
 			BREAK_IF_FAIL(application->Update(mainScene), "\nApplication triggered shutdown...");
-			//PIXEndEvent();
+			MEASURE_STOP(Benchmarker::CPU_APPLICATION_UPDATE_TIME, benchmarker);
 
-			//PIXBeginEvent(PIX_COLOR(0, 255, 0), "SimulationUpdate");
+			MEASURE_START(Benchmarker::CPU_SIMULATION_UPDATE_TIME, benchmarker);
 			BREAK_IF_FAIL(simulationEngine->Update(mainScene), "\nSimulationEngine triggered shutdown...");
-			//PIXEndEvent();
+			MEASURE_STOP(Benchmarker::CPU_SIMULATION_UPDATE_TIME, benchmarker);
 
-			// PIXBeginEvent(PIX_COLOR(0, 0, 255), "Rendering");
+			MEASURE_START(Benchmarker::CPU_RENDER_TIME, benchmarker);
 			BREAK_IF_FAIL(renderingEngine->Render(mainScene), "\nRenderingEngine triggered shutdown...");
-			// PIXEndEvent();
+			MEASURE_STOP(Benchmarker::CPU_RENDER_TIME, benchmarker);
+
+			MEASURE_STOP(Benchmarker::CPU_TOTAL_FRAME_TIME, benchmarker);
+
+			if (benchmarker)
+			{
+				benchmarker->CurrentMeasurementFrameCount++;
+
+				if (benchmarker->CurrentMeasurementFrameCount >= benchmarker->TotalMeasurementFramesCount)
+				{
+					benchmarker->Report();
+					benchmarker->Reset();
+				}
+			}*/
 		}
 	}
 
-	renderingEngine->Shutdown();
-	simulationEngine->Shutdown();
-	application->Shutdown();
-	//mainScene.ClearScene();
+	/*if (isBenchmarking && !isFindingMaxObjects)
+	{
+		benchmarker->Report();
+	}
+
+	renderingEngine->Shutdown(mainScene);
+	simulationEngine->Shutdown(mainScene);
+	application->Shutdown(mainScene);*/
 
 	std::cout << "\nPress Enter to exit...";
 	std::cin.get();

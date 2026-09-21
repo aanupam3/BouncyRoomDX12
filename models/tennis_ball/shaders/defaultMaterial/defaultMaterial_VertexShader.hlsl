@@ -48,4 +48,13 @@ VS_OUTPUT main(VS_INPUT input)
     output.tangent = input.tangent;
     output.worldPos = worldPos.xyz;
     return output;
+    
+    //VS_OUTPUT output;
+   
+    //output.pos = float4(input.pos, 1.0f);
+    //output.uv = input.uv;
+    //output.normal = input.normal;
+    //output.tangent = input.tangent;
+    //output.worldPos = input.pos;
+    //return output;
 }

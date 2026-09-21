@@ -6,29 +6,64 @@
 #include "stb_image.h"
 #include "d3dx12.h"
 
-Model::Model(std::string modelBasePath, std::string name) : m_modelBasePath(modelBasePath), Name(name)
-{
-	m_glTFPath = modelBasePath + "/scene.gltf";
-	//m_texturesFolderPath = modelBasePath + "/textures/";
+#include <filesystem>
+#include <variant>
 
+Model::Model(std::string modelDirectoryPath, std::string name, int numLODs, int numInstances)
+	: ModelDirectoryPath(modelDirectoryPath), Name(name), NumLODs(numLODs), NumInstances(numInstances)
+{
 	std::cout << "Creating model: " << Name << "\n";
 
-	ExtractDataFromGLTF();
+	GenerateLODData(NumLODs);
+
+	m_worldTransformsAllInstancesPerLOD.resize(NumLODs);
+	m_worldTransformsAllInstancesResourcePerLOD.resize(NumLODs);
+	m_modelLODData.resize(NumLODs);
+	for (int LOD = 0; LOD < NumLODs; LOD++)
+	{
+		m_worldTransformsAllInstancesPerLOD[LOD].reserve(NumInstances);
+
+		ModelLODSpecificData& lodData = m_modelLODData[LOD];
+
+		// Extract data from GLTF
+		std::ifstream glTFFile{ lodData.GLTFPath };
+		if (!glTFFile.is_open())
+		{
+			std::cout << "Could not find .gltf at path: " + lodData.GLTFPath << "\n";
+		}
+
+		nlohmann::json parsedglTF{ nlohmann::json::parse(glTFFile) };
+		lodData.ModelJson = parsedglTF.get<ModelGLTF::ModelJson>();
+		std::ifstream binFile{ lodData.BinPath, std::ios::binary };
+		if (!binFile.is_open())
+		{
+			std::cout << "Did not find binary at " << lodData.BinPath << "!\n";
+			return;
+		}
+
+		const UINT binFileSize = lodData.ModelJson.buffers[0].byteLength;
+		lodData.BinData = new ModelBinData(new byte[binFileSize], binFileSize);
+
+		binFile.seekg(0, std::ios::beg);
+		binFile.read((char*)lodData.BinData->binData, binFileSize);
+	}
+
 	SetMeshes();
 	SetNodes();
 
-	std::cout << m_meshes.size();
+	// Used to trigger draws
+	DrawEvent = CreateEventA(nullptr, TRUE, FALSE, Name.c_str());
+	IsLoaded = true;
 }
-
 
 Model::~Model()
 {
-	for (int meshIndex = 0; meshIndex < m_meshes.size(); meshIndex++)
+	IsLoaded = false;
+
+	for (Mesh& mesh : m_meshes)
 	{
-		Mesh& mesh = m_meshes[meshIndex];
-		for (int i = 0; i < mesh.Primitives.size(); i++)
+		for (MeshPrimitive& meshPrimitive : mesh.Primitives)
 		{
-			MeshPrimitive& meshPrimitive = mesh.Primitives[i];
 			for (int textureIndex = 0; textureIndex < meshPrimitive.Textures.size(); textureIndex++)
 			{
 				Texture& texture = meshPrimitive.Textures.at(textureIndex);
@@ -36,62 +71,222 @@ Model::~Model()
 				stbi_image_free(texture.PixelData);
 				texture.PixelData = nullptr;
 			}
-
-			meshPrimitive.VertexBufferViews.clear();
 			meshPrimitive.Textures.clear();
+
+			for (int LOD = 0; LOD < NumLODs; LOD++)
+			{
+				meshPrimitive.LODSpecificData[LOD].VertexBufferViews.clear();
+			}
 		}
 	}
+
 	m_meshes.clear();
 	m_nodesModelSpace.clear();
+	m_modelLODData.clear();
 
+	m_commandList->Close();
+
+	CloseHandle(DrawEvent);
+	DrawEvent = nullptr;
 }
 
-void Model::ExtractDataFromGLTF()
-{
-	std::ifstream glTFFile{ m_glTFPath };
 
+// Right now we just copy the original gltfs and bins and rename them to have a suffix _LOD_{N}, where N is the LOD number
+// Later this is where we will implement the Garland-Heckbert Decimation via Pair Contraction algorithm
+// 
+
+struct AttributeBinData
+{
+	std::string Type;
+	std::variant<std::vector<float>, std::vector<DirectX::XMFLOAT2>, std::vector<DirectX::XMFLOAT3>, std::vector<DirectX::XMFLOAT4>> Data;
+};
+
+void Model::GenerateLODData(int numLODs)
+{
+	std::string modelBaseSceneBinPath = ModelDirectoryPath + "scene.bin";
+	std::string modelBaseSceneGLTFPath = ModelDirectoryPath + "scene.gltf";
+
+	// Load up the bin and GLTF-----------------------------------------------------------------
+	std::ifstream glTFFile{ modelBaseSceneGLTFPath };
 	if (!glTFFile.is_open())
 	{
-		std::cout << "Could not find .gltf at path: " + m_glTFPath << "\n";
+		std::cout << "Could not find .gltf at path: " + modelBaseSceneGLTFPath << "\n";
 	}
 
 	nlohmann::json parsedglTF{ nlohmann::json::parse(glTFFile) };
-	m_modelJson = new ModelGLTF::ModelJson(parsedglTF.get<ModelGLTF::ModelJson>());
+	ModelGLTF::ModelJson baseModelJson = parsedglTF.get<ModelGLTF::ModelJson>();
 
-	m_binPath = m_modelBasePath + std::string(parsedglTF["buffers"][0]["uri"]);
-	/*UINT binFileSize = m_modelJson->buffers[0].byteLength;
-	m_binData = new ModelBinData(new byte[binFileSize], binFileSize);*/
-	//Utils::LoadBinaryData(m_binPath, m_binData->binData, binFileSize);
-
-	std::ifstream binFile{ m_binPath, std::ios::binary };
+	std::ifstream binFile{ modelBaseSceneBinPath, std::ios::binary };
 	if (!binFile.is_open())
 	{
-		std::cout << "Did not find binary at " << m_binPath << "!\n";
+		std::cout << "Did not find binary at " << modelBaseSceneBinPath << "!\n";
 		return;
 	}
 
-	const UINT binFileSize = m_modelJson->buffers[0].byteLength;
-	m_binData = new ModelBinData(new byte[binFileSize], binFileSize);
+	const UINT binFileSize = baseModelJson.buffers[0].byteLength;
+	std::shared_ptr<ModelBinData> baseModelBinData = std::make_shared<ModelBinData>(new byte[binFileSize], binFileSize);
+	byte*& baseModelBinValues = baseModelBinData.get()->binData;
 
 	binFile.seekg(0, std::ios::beg);
-	binFile.read((char*)m_binData->binData, binFileSize);
+	binFile.read((char*)baseModelBinValues, binFileSize);
+
+	std::cout << "----------------- " << Name << " -------------------------\n";
+
+	// Goal now is to create LOD mesh primitives for each OG mesh primitive and write them to a new binary and gltf for each LOD level
+	for (ModelGLTF::Mesh glTFMesh : baseModelJson.meshes)
+	{
+		for (ModelGLTF::MeshPrimitive glTFMeshPrimitive : glTFMesh.primitives)
+		{
+			nlohmann::json attributes = glTFMeshPrimitive.attributes;
+
+			std::unordered_map <std::string, AttributeBinData> attributeDataMap;
+			attributeDataMap.reserve(attributes.size());
+
+			for (auto& [attributeName, accessorIndex] : attributes.items())
+			{
+				AttributeBinData attributeBinData{};
+
+				ModelGLTF::Accessor attributeAccessor = baseModelJson.accessors[accessorIndex.get<int>()];
+				ModelGLTF::BufferView attributeBufferViewInfo = baseModelJson.bufferViews[attributeAccessor.bufferView];
+
+				UINT attributeLocation = static_cast<UINT>(attributeAccessor.byteOffset + attributeBufferViewInfo.byteOffset);
+				UINT attributeAllVerticesSize = static_cast<UINT>(attributeAccessor.count * attributeBufferViewInfo.byteStride);
+				UINT attributePerVertexSize = static_cast<UINT>(attributeBufferViewInfo.byteStride); // size of each vertex buffer attribute
+
+				std::string& attributeType = baseModelJson.accessors[accessorIndex.get<int>()].type;
+				if (attributeType == "VEC4") {
+					std::vector<DirectX::XMFLOAT4> attributeData(attributeAccessor.count);
+					memcpy(attributeData.data(), &baseModelBinValues[attributeLocation], attributeAllVerticesSize);
+					attributeBinData = { attributeType, attributeData };
+				}
+				else if (attributeType == "VEC3") {
+					std::vector<DirectX::XMFLOAT3> attributeData(attributeAccessor.count);
+					memcpy(attributeData.data(), &baseModelBinValues[attributeLocation], attributeAllVerticesSize);
+					attributeBinData = { attributeType, attributeData };
+				}
+				else if (attributeType == "VEC2") {
+					std::vector<DirectX::XMFLOAT2> attributeData(attributeAccessor.count);
+					memcpy(attributeData.data(), &baseModelBinValues[attributeLocation], attributeAllVerticesSize);
+					attributeBinData = { attributeType, attributeData };
+				}
+				else if (attributeType == "SCALAR") {
+					std::vector<float> attributeData(attributeAccessor.count);
+					memcpy(attributeData.data(), &baseModelBinValues[attributeLocation], attributeAllVerticesSize);
+					attributeBinData = { attributeType, attributeData };
+				}
+
+				attributeDataMap.emplace(attributeName, attributeBinData);
+			}
+
+			// Test if mappings are correct
+			/*for (auto& [attributeName, attributeBinData] : attributeDataMap)
+			{
+				std::cout << "................... " << attributeName << " .................\n";
+
+				if (attributeBinData.Type == "VEC4")
+				{
+					std::vector<DirectX::XMFLOAT4>& data = std::get<std::vector<DirectX::XMFLOAT4>>(attributeBinData.Data);
+					for (int i = 0; i < data.size(); i++)
+					{
+						std::cout << "(" << data[i].x << ", " << data[i].y << ", " << data[i].z << ", " << data[i].w << ")\n";
+					}
+				}
+				else if (attributeBinData.Type == "VEC3")
+				{
+					std::vector<DirectX::XMFLOAT3>& data = std::get<std::vector<DirectX::XMFLOAT3>>(attributeBinData.Data);
+					for (int i = 0; i < data.size(); i++)
+					{
+						std::cout << "(" << data[i].x << ", " << data[i].y << ", " << data[i].z << ")\n";
+					}
+				}
+				else if (attributeBinData.Type == "VEC2")
+				{
+					std::vector<DirectX::XMFLOAT2>& data = std::get<std::vector<DirectX::XMFLOAT2>>(attributeBinData.Data);
+					for (int i = 0; i < data.size(); i++)
+					{
+						std::cout << "(" << data[i].x << ", " << data[i].y << ")\n";
+					}
+				}
+				else if (attributeBinData.Type == "SCALAR")
+				{
+					std::vector<float>& data = std::get<std::vector<float>>(attributeBinData.Data);
+					for (int i = 0; i < data.size(); i++)
+					{
+						std::cout << data[i] << "\n";
+					}
+				}
+			}*/
+		}
+	}
+
+
+
+
+
+
+
+
+
+
+	m_modelLODData.resize(numLODs);
+	for (int LOD = 0; LOD < NumLODs; LOD++)
+	{
+		std::string modelLODSceneRootName = ModelDirectoryPath + "scene" + m_lodAffixTerm + std::to_string(LOD);
+		//std::cout << modelLODSceneRootName << "\n";
+
+		// scene_LOD_{N}.bin
+		m_modelLODData[LOD].BinPath = modelLODSceneRootName + ".bin";
+		std::filesystem::copy_file(modelBaseSceneBinPath, m_modelLODData[LOD].BinPath, std::filesystem::copy_options::overwrite_existing);
+		std::cout << Name << ": Created " << m_modelLODData[LOD].BinPath << "\n";
+
+		// scene_LOD_{N}.gltf
+		m_modelLODData[LOD].GLTFPath = modelLODSceneRootName + ".gltf";
+		std::filesystem::copy_file(modelBaseSceneGLTFPath, m_modelLODData[LOD].GLTFPath, std::filesystem::copy_options::overwrite_existing);
+		std::cout << Name << ": Created " << m_modelLODData[LOD].GLTFPath << "\n";
+
+	}
+
+	//ModelGLTF::Accessor attributeAccessor = modelJsonLOD.accessors[accessorIndex.get<int>()];
+	//ModelGLTF::BufferView attributeBufferViewInfo = modelJsonLOD.bufferViews[attributeAccessor.bufferView];
+
+	//std::vector<D3D12_VERTEX_BUFFER_VIEW>& meshPrimitiveVBVs = meshPrimitive.LODSpecificData[LOD].VertexBufferViews;
+	//D3D12_VERTEX_BUFFER_VIEW vertexBufferView{};
+	//vertexBufferView.BufferLocation = m_modelLODData[LOD].BinResource->GetGPUVirtualAddress() + attributeAccessor.byteOffset + attributeBufferViewInfo.byteOffset;
+	//vertexBufferView.SizeInBytes = attributeAccessor.count * attributeBufferViewInfo.byteStride;
+	//vertexBufferView.StrideInBytes = attributeBufferViewInfo.byteStride; // size of each vertex buffer position attribute
+
 }
 
-void Model::SetMeshes()
+bool Model::CreateCommandAllocators(ComPtr<ID3D12Device>& device, const int numFrameBuffers)
 {
-	int NumMeshes = static_cast<UINT>(m_modelJson->meshes.size());
-	m_meshes.resize(NumMeshes);
-	for (UINT meshIndex = 0; meshIndex < NumMeshes; meshIndex++)
+	HRESULT hr;
+	m_commandAllocators.resize(numFrameBuffers);
+	// Need as many as frame buffer count since we can't reset while one is executing, and there will be
+	// multiple executing simultaneously as we attempt to fill the backbuffers while the front is scanning out
+	for (int i = 0; i < numFrameBuffers; i++)
 	{
-		Mesh& mesh = m_meshes[meshIndex];
-		mesh.Name = m_modelJson->meshes[meshIndex].name;
+		hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+			IID_PPV_ARGS(m_commandAllocators[i].GetAddressOf()));
 
-		UINT numMeshPrimitives = m_modelJson->meshes[meshIndex].primitives.size();
-		mesh.Primitives.resize(numMeshPrimitives);
+		PROMPTFAILHR(hr, "Failed to Create Command Allocator at index " + std::to_string(i));
 
-		SetMeshTexturesAndColors(meshIndex, mesh);
-		SetMeshShaders(mesh);
+		m_commandAllocators[i]->Reset();
 	}
+
+	return true;
+}
+
+bool Model::CreateCommandLists(ComPtr<ID3D12Device>& device)
+{
+	HRESULT hr;
+
+	hr = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, m_commandAllocators[0].Get(), NULL, IID_PPV_ARGS(m_commandList.GetAddressOf()));
+
+	PROMPTFAILHR(hr, "Failed to create command list");
+
+	m_commandList->Close();
+
+	return true;
 }
 
 void Model::SetMeshVertexBufferViews(int meshIndex)
@@ -101,9 +296,9 @@ void Model::SetMeshVertexBufferViews(int meshIndex)
 	for (UINT primitiveIndex = 0; primitiveIndex < mesh.Primitives.size(); primitiveIndex++)
 	{
 		MeshPrimitive& meshPrimitive = mesh.Primitives[primitiveIndex];
-		std::vector<D3D12_VERTEX_BUFFER_VIEW>& meshPrimitiveVBVs = meshPrimitive.VertexBufferViews;
 
-		nlohmann::json attributes = m_modelJson->meshes[meshIndex].primitives[primitiveIndex].attributes;
+		// Attributes will also stay the same across LODs, so we can just use the first LOD 
+		nlohmann::json attributes = m_modelLODData[0].ModelJson.meshes[meshIndex].primitives[primitiveIndex].attributes;
 		UINT numAttributes = static_cast<UINT>(attributes.size());
 
 		// attributeName is the key, accessorIndex is the value
@@ -112,14 +307,21 @@ void Model::SetMeshVertexBufferViews(int meshIndex)
 
 		for (auto& [attributeName, accessorIndex] : attributes.items())
 		{
-			ModelGLTF::Accessor attributeAccessor = m_modelJson->accessors[accessorIndex.get<int>()];
-			ModelGLTF::BufferView attributeBufferViewInfo = m_modelJson->bufferViews[attributeAccessor.bufferView];
+			for (int LOD = 0; LOD < meshPrimitive.LODSpecificData.size(); LOD++)
+			{
+				// Accessors, bufferviews, and binaries will be different for each LOD, so we must use the actual LOD info
+				const ModelGLTF::ModelJson& modelJsonLOD = m_modelLODData[LOD].ModelJson;
 
-			D3D12_VERTEX_BUFFER_VIEW vertexBufferView{};
-			vertexBufferView.BufferLocation = ModelBinResource->GetGPUVirtualAddress() + attributeAccessor.byteOffset + attributeBufferViewInfo.byteOffset;
-			vertexBufferView.SizeInBytes = attributeAccessor.count * attributeBufferViewInfo.byteStride;
-			vertexBufferView.StrideInBytes = attributeBufferViewInfo.byteStride; // size of each vertex buffer position attribute
-			meshPrimitiveVBVs.push_back(vertexBufferView);
+				ModelGLTF::Accessor attributeAccessor = modelJsonLOD.accessors[accessorIndex.get<int>()];
+				ModelGLTF::BufferView attributeBufferViewInfo = modelJsonLOD.bufferViews[attributeAccessor.bufferView];
+
+				std::vector<D3D12_VERTEX_BUFFER_VIEW>& meshPrimitiveVBVs = meshPrimitive.LODSpecificData[LOD].VertexBufferViews;
+				D3D12_VERTEX_BUFFER_VIEW vertexBufferView{};
+				vertexBufferView.BufferLocation = m_modelLODData[LOD].BinResource->GetGPUVirtualAddress() + attributeAccessor.byteOffset + attributeBufferViewInfo.byteOffset;
+				vertexBufferView.SizeInBytes = attributeAccessor.count * attributeBufferViewInfo.byteStride;
+				vertexBufferView.StrideInBytes = attributeBufferViewInfo.byteStride; // size of each vertex buffer position attribute
+				meshPrimitiveVBVs.push_back(vertexBufferView);
+			}
 
 			/*std::cout << "MeshIndex " << meshIndex << ", BufferView " << attributeName << ":\n"
 			<< "Offset: " << vertexBufferView.BufferLocation << "\n"
@@ -145,7 +347,8 @@ void Model::SetMeshVertexBufferViews(int meshIndex)
 			/*std::cout << "Attribute semantic name: " << meshPrimitive->AttributeNames[attributeIndex]
 				<< ", semantic index: " << semanticIndex << "\n";*/
 
-			std::string& attributeType = attributeAccessor.type;
+				// Accessor names/types will be the same across all LODs, so just use the first LOD
+			const std::string& attributeType = m_modelLODData[0].ModelJson.accessors[accessorIndex.get<int>()].type;
 			if (attributeType == "VEC4") { inputLayoutElement.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; }
 			else if (attributeType == "VEC3") { inputLayoutElement.Format = DXGI_FORMAT_R32G32B32_FLOAT; }
 			else if (attributeType == "VEC2") { inputLayoutElement.Format = DXGI_FORMAT_R32G32_FLOAT; }
@@ -167,121 +370,44 @@ void Model::SetMeshIndexBufferView(int meshIndex)
 	for (int i = 0; i < mesh.Primitives.size(); i++)
 	{
 		MeshPrimitive& meshPrimitive = mesh.Primitives[i];
-		ModelGLTF::Accessor accessor = m_modelJson->accessors[m_modelJson->meshes[meshIndex].primitives[i].indices];
-		ModelGLTF::BufferView bufferView = m_modelJson->bufferViews[accessor.bufferView];
 
-		int byteStride{};
-		switch (accessor.componentType)
+		for (int LOD = 0; LOD < meshPrimitive.LODSpecificData.size(); LOD++)
 		{
-		case ModelGLTF::ComponentType::UInt:
-		case ModelGLTF::ComponentType::Float:
-			byteStride = 4;
-			break;
+			const ModelGLTF::ModelJson& modelJsonLOD = m_modelLODData[LOD].ModelJson;
 
-		case ModelGLTF::ComponentType::Short:
-		case ModelGLTF::ComponentType::UShort:
-			byteStride = 2;
-			break;
+			ModelGLTF::Accessor accessor = modelJsonLOD.accessors[modelJsonLOD.meshes[meshIndex].primitives[i].indices];
+			ModelGLTF::BufferView bufferView = modelJsonLOD.bufferViews[accessor.bufferView];
 
-		case ModelGLTF::ComponentType::Byte:
-		case ModelGLTF::ComponentType::UByte:
-			byteStride = 1;
-			break;
-		}
+			int byteStride{};
+			switch (accessor.componentType)
+			{
+			case ModelGLTF::ComponentType::UInt:
+			case ModelGLTF::ComponentType::Float:
+				byteStride = 4;
+				break;
 
-		D3D12_INDEX_BUFFER_VIEW& meshPrimitiveIndexBufferView = meshPrimitive.IndexBufferView;
-		meshPrimitiveIndexBufferView.BufferLocation = ModelBinResource->GetGPUVirtualAddress() + accessor.byteOffset + bufferView.byteOffset;
-		meshPrimitiveIndexBufferView.SizeInBytes = accessor.count * byteStride;
-		meshPrimitiveIndexBufferView.Format = DXGI_FORMAT_R32_UINT;
+			case ModelGLTF::ComponentType::Short:
+			case ModelGLTF::ComponentType::UShort:
+				byteStride = 2;
+				break;
 
-		meshPrimitive.NumIndices = accessor.count;
-	}
-}
+			case ModelGLTF::ComponentType::Byte:
+			case ModelGLTF::ComponentType::UByte:
+				byteStride = 1;
+				break;
+			}
 
+			D3D12_INDEX_BUFFER_VIEW& meshPrimitiveIndexBufferView = meshPrimitive.LODSpecificData[LOD].IndexBufferView;
+			meshPrimitiveIndexBufferView.BufferLocation = m_modelLODData[LOD].BinResource->GetGPUVirtualAddress() + accessor.byteOffset + bufferView.byteOffset;
+			meshPrimitiveIndexBufferView.SizeInBytes = accessor.count * byteStride;
+			meshPrimitiveIndexBufferView.Format = DXGI_FORMAT_R32_UINT;
 
-void Model::SetMeshTexturesAndColors(int meshIndex, Mesh& mesh)
-{
-	for (int i = 0; i < mesh.Primitives.size(); i++)
-	{
-		MeshPrimitive& meshPrimitive = mesh.Primitives[i];
-		int materialIndex = m_modelJson->meshes[meshIndex].primitives[i].material;
-		ModelGLTF::Material texMaterial = m_modelJson->materials[materialIndex];
-
-		// Colors
-		std::vector<float>& baseColorFactor = texMaterial.pbrMetallicRoughness.baseColorFactor;
-		meshPrimitive.ColorFactorsData.baseColorFactor = { baseColorFactor[0], baseColorFactor[1], baseColorFactor[2], baseColorFactor[3] };
-		meshPrimitive.ColorFactorsData.metallicFactor = texMaterial.pbrMetallicRoughness.metallicFactor;
-		meshPrimitive.ColorFactorsData.roughnessFactor = texMaterial.pbrMetallicRoughness.roughnessFactor;
-
-		// Textures
-		std::vector<TexIndexAndType> texIndicesAndNames{};
-
-		int normalTexIndex = texMaterial.normalTexture.index;
-		int occlusionTexIndex = texMaterial.occlusionTexture.index;
-		int emissiveTexIndex = texMaterial.emissiveTexture.index;
-		int metallicRoughnessTexIndex = texMaterial.pbrMetallicRoughness.metallicRoughnessTexture.index;
-		int pbrBaseColorTexIndex = texMaterial.pbrMetallicRoughness.baseColorTexture.index;
-
-		if (normalTexIndex >= 0) { texIndicesAndNames.push_back({ normalTexIndex, NORMAL }); }
-		if (occlusionTexIndex >= 0) { texIndicesAndNames.push_back({ occlusionTexIndex, OCCLUSION }); }
-		if (emissiveTexIndex >= 0) { texIndicesAndNames.push_back({ emissiveTexIndex, EMISSIVE }); }
-		if (metallicRoughnessTexIndex >= 0) { texIndicesAndNames.push_back({ metallicRoughnessTexIndex, METALLIC_ROUGHNESS }); }
-		if (pbrBaseColorTexIndex >= 0) { texIndicesAndNames.push_back({ pbrBaseColorTexIndex, PBR_BASE }); }
-
-		for (TexIndexAndType& texIndexAndName : texIndicesAndNames)
-		{
-			ModelGLTF::Texture texMetaData = m_modelJson->textures[texIndexAndName.Index];
-
-			int imgIndex = texMetaData.source;
-			ModelGLTF::Image texImage = m_modelJson->images[imgIndex];
-
-			std::string texPath = m_modelBasePath + texImage.uri;
-			//std::cout << "\nTexture image path: " << texPath;
-
-			Texture texture{};
-			int tempWidth{};
-			int tempHeight{};
-			int tempNumChannels{};
-
-			texture.PixelData = stbi_load(texPath.c_str(), &tempWidth, &tempHeight, &tempNumChannels, 4);
-			texture.Width = static_cast<UINT>(tempWidth);
-			texture.Height = static_cast<UINT>(tempHeight);
-			texture.NumChannels = 4;
-			texture.TexSizeBytes = texture.Width * texture.Height * texture.NumChannels;
-			texture.TexBox = { 0, 0, 0, texture.Width, texture.Height, 1 };
-			texture.Path = texPath;
-			texture.Type = texIndexAndName.TextureType;
-
-			//std::cout << "\nTexture dimensions: (" << texture->Width << "," << texture->Height << "), numChannels:" << texture->NumChannels << "\n";
-			meshPrimitive.Textures.push_back(texture);
+			meshPrimitive.LODSpecificData[LOD].NumIndices = accessor.count;
 		}
 	}
 }
 
-void Model::SetMeshShaders(Mesh& mesh)
-{
-	std::string shaderBinPath = "./shaderBin/";
-	for (int i = 0; i < mesh.Primitives.size(); i++)
-	{
-		MeshPrimitive& meshPrimitive = mesh.Primitives[i];
-		meshPrimitive.Shaders.clear();
 
-		// TODO: Make generic for any type of shader
-		Shader vertexShader{};
-		vertexShader.BinPath = shaderBinPath + mesh.Name + "_VertexShader.cso";
-		//std::cout << "\nVertex Shader path: " << vertexShader.BinPath << "\n";
-		vertexShader.Type = ShaderType::VERTEX;
-		Utils::LoadBinaryData(vertexShader.BinPath, vertexShader.BinData, vertexShader.BinSize);
-		meshPrimitive.Shaders.push_back(vertexShader);
-
-		Shader pixelShader{};
-		pixelShader.BinPath = shaderBinPath + mesh.Name + "_PixelShader.cso";
-		//std::cout << "\Pixel Shader path: " << pixelShader.BinPath << "\n";
-		pixelShader.Type = ShaderType::PIXEL;
-		Utils::LoadBinaryData(pixelShader.BinPath, pixelShader.BinData, pixelShader.BinSize);
-		meshPrimitive.Shaders.push_back(pixelShader);
-	}
-}
 
 bool Model::CreateRootSignature(MeshPrimitive& meshPrimitive, ComPtr<ID3D12Device>& device)
 {
@@ -293,10 +419,13 @@ bool Model::CreateRootSignature(MeshPrimitive& meshPrimitive, ComPtr<ID3D12Devic
 	//	Descriptor at b1: MeshPrimitiveModelSpaceTransformBuffer(CBV)
 	//  Descriptor at b2: MeshPrimitiveColorFactors(CBV)
 	// Descriptor Table 2:
-	//	t0: WorldRootTransformBufferAllInstances(SRV)
+	//	t0: WorldRootTransformBufferAllInstances(SRV) at LOD 0
+	//  t1: WorldRootTransformBufferAllInstances(SRV) at LOD 1
+	//  ...
+	//  tN: WorldRootTransformBufferAllInstances(SRV) at LOD N
 	// Descriptor Table 3: 
-	//	t1: Texture 1 (SRV)
-	//	t2: Texture 2 (SRV)
+	//	tN+1: Texture 1 (SRV)
+	//	tN+2: Texture 2 (SRV)
 	//  ...
 	// Descriptor Table 4:
 	//	b3: Light Direction (Constants)
@@ -336,7 +465,7 @@ bool Model::CreateRootSignature(MeshPrimitive& meshPrimitive, ComPtr<ID3D12Devic
 
 	rootParams.emplace_back(rootParamCBVs);
 
-	// ------------- Table 2: WorldRootTransformBufferAllInstances SRV -----------------------------------
+	// ------------- Table 2: WorldRootTransformBufferAllInstances SRV for 1 LOD (since we draw instances per LOD, not all together) -----------------------------------
 	D3D12_DESCRIPTOR_RANGE allInstancesSRVDescRange{};
 	allInstancesSRVDescRange.BaseShaderRegister = 0; //t0
 	allInstancesSRVDescRange.NumDescriptors = 1;
@@ -507,16 +636,53 @@ bool Model::CreatePipelineStateObject(MeshPrimitive& meshPrimitive, ComPtr<ID3D1
 	return true;
 }
 
+void Model::SetMeshes()
+{
+	if (m_modelLODData.size() == 0)
+	{
+		std::cerr << "No model LOD meshes found when trying to set textures and colors!\n";
+		return;
+	}
+
+
+	// Mesh metadata should be the same across all model LODs and their glTFs 
+	// its just the same mesh, just with modified vertices/indices in the binary it references
+	// So we can just pick the first one and use that
+	ModelGLTF::ModelJson& modelJson = m_modelLODData[0].ModelJson;
+
+	int numMeshes = modelJson.meshes.size();
+	m_meshes.resize(numMeshes);
+	for (UINT meshIndex = 0; meshIndex < numMeshes; meshIndex++)
+	{
+		Mesh& mesh = m_meshes[meshIndex];
+		mesh.Name = modelJson.meshes[meshIndex].name;
+
+		UINT numMeshPrimitives = modelJson.meshes[meshIndex].primitives.size();
+		mesh.Primitives.resize(numMeshPrimitives);
+
+		SetMeshTexturesAndColors(meshIndex, mesh);
+		SetMeshShaders(mesh);
+	}
+}
 
 void Model::SetNodes()
 {
-	UINT numNodes = static_cast<UINT>(m_modelJson->nodes.size());
+	if (m_modelLODData.size() == 0)
+	{
+		std::cerr << "No model LOD meshes found when trying to set textures and colors!\n";
+		return;
+	}
+
+	// Node Transforms should be the same across all model LODs and their glTFs, so just pick one
+	ModelGLTF::ModelJson& modelJson = m_modelLODData[0].ModelJson;
+
+	UINT numNodes = static_cast<UINT>(modelJson.nodes.size());
 	m_nodesModelSpace.clear();
 	m_nodesModelSpace.resize(numNodes);
 
 	for (int nodeIndex = 0; nodeIndex < numNodes; nodeIndex++)
 	{
-		ModelGLTF::Node& nodeJson = m_modelJson->nodes[nodeIndex];
+		ModelGLTF::Node& nodeJson = modelJson.nodes[nodeIndex];
 		Node& node = m_nodesModelSpace[nodeIndex];
 
 		// These are in local node space
@@ -545,5 +711,100 @@ void Model::SetNodes()
 
 			childNode.NodeTransform.SetAndExtractFromTransformationMatrix(modelSpaceMatrix);
 		}
+	}
+}
+
+void Model::SetMeshTexturesAndColors(int meshIndex, Mesh& mesh)
+{
+	if (m_modelLODData.size() == 0)
+	{
+		std::cerr << "No model LOD meshes found when trying to set textures and colors!\n";
+		return;
+	}
+
+	// Texture and Color info should be the same across all model LODs and their glTFs, so just pick one
+	ModelGLTF::ModelJson& modelJson = m_modelLODData[0].ModelJson;
+	for (int i = 0; i < mesh.Primitives.size(); i++)
+	{
+		MeshPrimitive& meshPrimitive = mesh.Primitives[i];
+
+		meshPrimitive.LODSpecificData.resize(m_modelLODData.size());
+
+		int materialIndex = modelJson.meshes[meshIndex].primitives[i].material;
+		ModelGLTF::Material texMaterial = modelJson.materials[materialIndex];
+
+		// Colors
+		std::vector<float>& baseColorFactor = texMaterial.pbrMetallicRoughness.baseColorFactor;
+		meshPrimitive.ColorFactorsData.baseColorFactor = { baseColorFactor[0], baseColorFactor[1], baseColorFactor[2], baseColorFactor[3] };
+		meshPrimitive.ColorFactorsData.metallicFactor = texMaterial.pbrMetallicRoughness.metallicFactor;
+		meshPrimitive.ColorFactorsData.roughnessFactor = texMaterial.pbrMetallicRoughness.roughnessFactor;
+
+		// Textures
+		std::vector<TexIndexAndType> texIndicesAndNames{};
+
+		int normalTexIndex = texMaterial.normalTexture.index;
+		int occlusionTexIndex = texMaterial.occlusionTexture.index;
+		int emissiveTexIndex = texMaterial.emissiveTexture.index;
+		int metallicRoughnessTexIndex = texMaterial.pbrMetallicRoughness.metallicRoughnessTexture.index;
+		int pbrBaseColorTexIndex = texMaterial.pbrMetallicRoughness.baseColorTexture.index;
+
+		if (normalTexIndex >= 0) { texIndicesAndNames.push_back({ normalTexIndex, NORMAL }); }
+		if (occlusionTexIndex >= 0) { texIndicesAndNames.push_back({ occlusionTexIndex, OCCLUSION }); }
+		if (emissiveTexIndex >= 0) { texIndicesAndNames.push_back({ emissiveTexIndex, EMISSIVE }); }
+		if (metallicRoughnessTexIndex >= 0) { texIndicesAndNames.push_back({ metallicRoughnessTexIndex, METALLIC_ROUGHNESS }); }
+		if (pbrBaseColorTexIndex >= 0) { texIndicesAndNames.push_back({ pbrBaseColorTexIndex, PBR_BASE }); }
+
+		for (TexIndexAndType& texIndexAndName : texIndicesAndNames)
+		{
+			ModelGLTF::Texture texMetaData = modelJson.textures[texIndexAndName.Index];
+
+			int imgIndex = texMetaData.source;
+			ModelGLTF::Image texImage = modelJson.images[imgIndex];
+
+			std::string texPath = ModelDirectoryPath + texImage.uri;
+			//std::cout << "\nTexture image path: " << texPath;
+
+			Texture texture{};
+			int tempWidth{};
+			int tempHeight{};
+			int tempNumChannels{};
+
+			texture.PixelData = stbi_load(texPath.c_str(), &tempWidth, &tempHeight, &tempNumChannels, 4);
+			texture.Width = static_cast<UINT>(tempWidth);
+			texture.Height = static_cast<UINT>(tempHeight);
+			texture.NumChannels = 4;
+			texture.TexSizeBytes = texture.Width * texture.Height * texture.NumChannels;
+			texture.TexBox = { 0, 0, 0, texture.Width, texture.Height, 1 };
+			texture.Path = texPath;
+			texture.Type = texIndexAndName.TextureType;
+
+			//std::cout << "\nTexture dimensions: (" << texture->Width << "," << texture->Height << "), numChannels:" << texture->NumChannels << "\n";
+			meshPrimitive.Textures.push_back(texture);
+		}
+	}
+}
+
+void Model::SetMeshShaders(Mesh& mesh)
+{
+	std::string shaderBinPath = "./shaderBin/";
+	for (int i = 0; i < mesh.Primitives.size(); i++)
+	{
+		MeshPrimitive& meshPrimitive = mesh.Primitives[i];
+		meshPrimitive.Shaders.clear();
+
+		// TODO: Make generic for any type of shader
+		Shader vertexShader{};
+		vertexShader.BinPath = shaderBinPath + mesh.Name + "_VertexShader.cso";
+		//std::cout << "\nVertex Shader path: " << vertexShader.BinPath << "\n";
+		vertexShader.Type = ShaderType::VERTEX;
+		Utils::LoadBinaryData(vertexShader.BinPath, vertexShader.BinData, vertexShader.BinSize);
+		meshPrimitive.Shaders.push_back(vertexShader);
+
+		Shader pixelShader{};
+		pixelShader.BinPath = shaderBinPath + mesh.Name + "_PixelShader.cso";
+		//std::cout << "\Pixel Shader path: " << pixelShader.BinPath << "\n";
+		pixelShader.Type = ShaderType::PIXEL;
+		Utils::LoadBinaryData(pixelShader.BinPath, pixelShader.BinData, pixelShader.BinSize);
+		meshPrimitive.Shaders.push_back(pixelShader);
 	}
 }

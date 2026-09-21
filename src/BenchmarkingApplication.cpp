@@ -27,7 +27,7 @@ bool BenchmarkingApplication::Init(Scene& scene)
 	models.clear();
 	models.reserve(2);
 	models.emplace_back(roomBasePath, "SimpleRoom");
-	models.emplace_back(objectBasePath, "TennisBall");
+	models.emplace_back(objectBasePath, "TennisBall", 3, numBalls);
 
 	SetScene(scene, m_currentNumberOfBalls);
 	scene.state = Scene::RUNNING;
@@ -52,9 +52,9 @@ bool BenchmarkingApplication::Update(Scene& scene)
 	// after stablization, stop at the beginning of update to track the last full CPU frame time
 	if (m_benchmarker->CurrentWarmupFrameCount >= m_benchmarker->TotalWarmupFramesCount)
 	{
-		m_benchmarker->StopTime(m_benchmarker->SSData.CpuFrameTimes[m_benchmarker->CurrentMeasurementFrameCount]);
+		MEASURE_STOP(Benchmarker::CPU_TOTAL_FRAME_TIME, m_benchmarker);
 		m_benchmarker->CurrentMeasurementFrameCount++;
-		//std::cout << "CPU time measured: " << m_benchmarker->SSData.CpuFrameTimes[m_benchmarker->CurrentMeasurementFrameCount] << "\n";
+		//std::cout << "CPU time measured: " << m_benchmarker->GeneralMetrics.CpuTotalFrameTimes[m_benchmarker->CurrentMeasurementFrameCount] << "\n";
 	}
 
 	m_benchmarker->CurrentWarmupFrameCount++;
@@ -83,7 +83,7 @@ bool BenchmarkingApplication::Update(Scene& scene)
 
 	if (m_benchmarker->CurrentWarmupFrameCount >= m_benchmarker->TotalWarmupFramesCount)
 	{
-		m_benchmarker->StartTime(m_benchmarker->SSData.CpuFrameTimes[m_benchmarker->CurrentMeasurementFrameCount]);
+		MEASURE_START(Benchmarker::CPU_TOTAL_FRAME_TIME, m_benchmarker);
 	}
 
 	return true;
@@ -123,7 +123,7 @@ int BenchmarkingApplication::CalculateNewNumObjects()
 bool BenchmarkingApplication::CheckBenchmarkPass()
 {
 	// CPU frame time <= 16.67 ms
-	if (m_benchmarker->SSCalculatedMetrics.MedianCpuFrameTime <= kPassingFrameTime)
+	if (m_benchmarker->GeneralMetrics[Benchmarker::CPU_TOTAL_FRAME_TIME]->Median <= kPassingFrameTime)
 	{
 		m_isAbove60Fps = true;
 
@@ -149,12 +149,12 @@ void BenchmarkingApplication::SetScene(Scene& scene, int numBalls)
 	// Room
 	Transform roomModelInstanceTransform{};
 	Model& roomModel = models[0]; // hardcording for now
-	roomModel.WorldRootTransformBuffersAllInstances.clear();
+	roomModel.GetWorldTransformsAllInstancesOverall().clear();
 	scene.AddModelInstance(roomModel, roomModelInstanceTransform);
 
 	// Balls
 	Model& ballModel = models[1]; // hardcoding for now
-	ballModel.WorldRootTransformBuffersAllInstances.clear();
+	ballModel.GetWorldTransformsAllInstancesOverall().clear();
 
 	std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>> ballTransformBuffers{ static_cast<UINT>(numBalls) };
 	for (int i = 0; i < numBalls; i++)
@@ -204,7 +204,7 @@ void BenchmarkingApplication::MoveCamera(Camera& sceneCamera)
 	m_cameraRevolutionTheta += radiansPerSec;
 }
 
-bool BenchmarkingApplication::Shutdown()
+bool BenchmarkingApplication::Shutdown(Scene& scene)
 {
 	return true;
 }

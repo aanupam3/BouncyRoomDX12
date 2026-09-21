@@ -38,6 +38,6 @@ LOG_HR_AND_RETURN_FAIL(hr, msg);\
 
 #define DIRECTXM_VECTOR_SIZE 16
 
-#define PIX_ENABLED 0
+#define PIX_ENABLED 1
 
 #define ALIGN_256(content) ~255 & (255 + content)

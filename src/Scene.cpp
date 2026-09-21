@@ -10,19 +10,19 @@ Scene::~Scene()
 
 void Scene::AddModelInstance(Model& model, Transform& transform)
 {
-	model.WorldRootTransformBuffersAllInstances.emplace_back(transform.GetTransformMatrixArray());
+	model.GetWorldTransformsAllInstancesOverall().emplace_back(transform.GetTransformMatrixArray());
 }
 
 void Scene::AddModelInstances(Model& model, std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>>& transformBuffers)
 {
-	model.WorldRootTransformBuffersAllInstances.insert(model.WorldRootTransformBuffersAllInstances.end(), transformBuffers.begin(), transformBuffers.end());
+	model.GetWorldTransformsAllInstancesOverall().insert(model.GetWorldTransformsAllInstancesOverall().end(), transformBuffers.begin(), transformBuffers.end());
 }
 
 void Scene::ClearScene()
 {
 	for (Model& model : m_models)
 	{
-		model.WorldRootTransformBuffersAllInstances.clear();
+		model.GetWorldTransformsAllInstancesOverall().clear();
 	}
 	m_models.clear();
 }

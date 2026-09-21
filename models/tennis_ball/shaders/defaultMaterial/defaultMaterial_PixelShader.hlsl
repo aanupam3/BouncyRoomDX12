@@ -12,11 +12,7 @@ struct PS_OUTPUT
     float4 target : SV_TARGET;
 };
 
-// 	t1: NORMAL,
-//	t2: OCCLUSION,
-//	t3: EMISSIVE,
-//	t4: METALLIC_ROUGHNESS,
-//	t5: PBR_BASE
+
 struct LightsAndCamera
 {
     float4 lightPosition;
@@ -28,6 +24,11 @@ cbuffer lightsAndCameraContainer : register(b3)
     LightsAndCamera lightsAndCamera;
 };
 
+// 	t1: NORMAL,
+//	t2: OCCLUSION,
+//	t3: EMISSIVE,
+//	t4: METALLIC_ROUGHNESS,
+//	t5: PBR_BASE
 Texture2D normalMap : register(t1);
 Texture2D metallicaRoughnessMap : register(t4);
 Texture2D baseTexture : register(t5);

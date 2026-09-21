@@ -11,10 +11,14 @@ public:
 
 	bool Init(Scene&) override;
 	bool Update(Scene&) override;
-	bool Shutdown() override;
+	bool Shutdown(Scene&) override;
 
 private:
 	std::shared_ptr<Benchmarker> m_benchmarker;
 
+	// Model -> LOD -> Factors
+	std::unordered_map<std::string, std::vector<float>> m_perModelLodDistances{};
+
+	void SortLODs(Scene& scene);
 };
 
