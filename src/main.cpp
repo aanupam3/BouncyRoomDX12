@@ -177,12 +177,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 
 	Scene mainScene{ renderWindow };
 
-	/*if (!InitializeWindow(hInstance, nShowCmd, renderWindow))
+	if (!InitializeWindow(hInstance, nShowCmd, renderWindow))
 	{
 		MessageBoxA(0, "Window Initialization - Failed",
 			"Error", MB_OK);
 		return 1;
-	}*/
+	}
 
 	if (!application->Init(mainScene))
 	{
@@ -193,7 +193,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 		return 1;
 	}
 
-	/*if (!simulationEngine->Init(mainScene))
+	if (!simulationEngine->Init(mainScene))
 	{
 		MessageBoxA(0, "Failed to initialize Simulation Engine",
 			"Error", MB_OK);
@@ -209,7 +209,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 		g_running = false;
 		renderingEngine->Shutdown(mainScene);
 		return 1;
-	}*/
+	}
 
 	SetForegroundWindow(GetConsoleWindow());
 
@@ -234,7 +234,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 		}
 		else {
 
-			/*MEASURE_START(Benchmarker::CPU_TOTAL_FRAME_TIME, benchmarker);
+			MEASURE_START(Benchmarker::CPU_TOTAL_FRAME_TIME, benchmarker);
 
 			MEASURE_START(Benchmarker::CPU_APPLICATION_UPDATE_TIME, benchmarker);
 			BREAK_IF_FAIL(application->Update(mainScene), "\nApplication triggered shutdown...");
@@ -259,18 +259,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 					benchmarker->Report();
 					benchmarker->Reset();
 				}
-			}*/
+			}
 		}
 	}
 
-	/*if (isBenchmarking && !isFindingMaxObjects)
+	if (isBenchmarking && !isFindingMaxObjects)
 	{
 		benchmarker->Report();
 	}
 
 	renderingEngine->Shutdown(mainScene);
 	simulationEngine->Shutdown(mainScene);
-	application->Shutdown(mainScene);*/
+	application->Shutdown(mainScene);
 
 	std::cout << "\nPress Enter to exit...";
 	std::cin.get();

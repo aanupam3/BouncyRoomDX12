@@ -68,7 +68,7 @@
     {
       "bufferView": 0,
       "componentType": 5125,
-      "count": 2280,
+      "count": 2277,
       "type": "SCALAR"
     },
     {
@@ -143,7 +143,7 @@
       "bufferView": 0,
       "byteOffset": 9120,
       "componentType": 5125,
-      "count": 2280,
+      "count": 2277,
       "type": "SCALAR"
     }
   ],

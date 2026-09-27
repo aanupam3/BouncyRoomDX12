@@ -3,7 +3,7 @@
 
 bool DefaultApplication::Init(Scene& scene)
 {
-	int numBalls = 100;
+	int numBalls = 16000;
 	//int numBalls = -1;
 
 	if (numBalls < 0)
@@ -27,7 +27,7 @@ bool DefaultApplication::Init(Scene& scene)
 	models.clear();
 	models.reserve(2);
 	models.emplace_back(roomBasePath, "SimpleRoom", 1);
-	models.emplace_back(objectBasePath, "TennisBall", 6, numBalls);
+	models.emplace_back(objectBasePath, "TennisBall", 3, numBalls);
 
 	scene.LightPosition = { 0, 25, 0 };
 

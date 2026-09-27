@@ -30,7 +30,7 @@ bool SimulationEngine::Init(Scene& scene)
 		m_perModelLodDistances.emplace(model.Name, lodDistances);
 	}
 
-	SortLODs(scene);
+	SortIntoLODBuckets(scene);
 
 	return true;
 }
@@ -51,7 +51,7 @@ bool SimulationEngine::Update(Scene& scene)
 
 
 	// -------------------- SORT INTO LOD BUCKETS ----------------------------------
-	SortLODs(scene);
+	SortIntoLODBuckets(scene);
 
 	// ------------------- COLLISION CHECK ---------------------------------
 
@@ -65,7 +65,7 @@ bool SimulationEngine::Update(Scene& scene)
 	return true;
 }
 
-void SimulationEngine::SortLODs(Scene& scene)
+void SimulationEngine::SortIntoLODBuckets(Scene& scene)
 {
 	Camera& mainCamera = scene.GetCamera();
 	const DirectX::XMFLOAT3& cameraPos = mainCamera.GetTransform().GetPosition();

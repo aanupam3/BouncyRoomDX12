@@ -4,21 +4,11 @@
 #include "Transform.h"
 #include <array>
 #include <nlohmann/json.hpp>
+#include <variant>
 #include <wrl.h>
 
 typedef unsigned char byte;
 using Microsoft::WRL::ComPtr;
-
-struct ModelBinData {
-	byte* binData;
-	UINT binDataSize;
-
-	ModelBinData(byte* newBinData, int newBinDataSize) :
-		binData(newBinData),
-		binDataSize(newBinDataSize)
-	{
-	}
-};
 
 enum TexType
 {
@@ -117,11 +107,19 @@ struct Mesh
 struct ModelLODSpecificData
 {
 	std::string BinPath{};
-	ModelBinData* BinData{};
+	std::vector<byte> BinData{};
 	ComPtr<ID3D12Resource> BinResource{};
 	std::string GLTFPath{};
 	ModelGLTF::ModelJson ModelJson{};
 };
+
+struct LODRelevantBuffer
+{
+	std::string Type{};
+	std::variant<std::vector<int>, std::vector<float>, std::vector<DirectX::XMFLOAT2>, std::vector<DirectX::XMFLOAT3>, std::vector<DirectX::XMFLOAT4>> Data{};
+	int ValidValuesCount{};
+};
+
 
 class Model
 {
@@ -166,7 +164,7 @@ public:
 	const ComPtr<ID3D12CommandAllocator> GetCommandAllocator(int frameBufferIndex) { return m_commandAllocators[frameBufferIndex]; }
 	const ComPtr<ID3D12GraphicsCommandList> GetCommandList() { return m_commandList; }
 
-	const ModelBinData* GetBinData(int LOD) const { return m_modelLODData[LOD].BinData; }
+	std::vector<byte>& GetBinData(int LOD) { return m_modelLODData[LOD].BinData; }
 	const ModelGLTF::ModelJson& GetModelJson(int LOD) const { return m_modelLODData[LOD].ModelJson; }
 	ComPtr<ID3D12Resource>& GetBinResource(int LOD) { return m_modelLODData[LOD].BinResource; }
 	std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>>& GetWorldTransformsAllInstancesAtLOD(int LOD) { return m_worldTransformsAllInstancesPerLOD[LOD]; }
@@ -201,7 +199,9 @@ private:
 	const std::string m_lodAffixTerm{ "_LOD_" };
 
 	// Functions ------------------------------------------------------------------------------------------------------------------
-	void GenerateLODData(int numLODs);
+	bool GenerateLODData(int numLODs);
 	void SetNodes();
 	void SetMeshes();
+
+	static void DecimateMesh(std::unordered_map<std::string, LODRelevantBuffer>& lodDataMap, int lod);
 };

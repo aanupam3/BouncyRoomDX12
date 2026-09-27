@@ -14,22 +14,36 @@ Model::Model(std::string modelDirectoryPath, std::string name, int numLODs, int 
 {
 	std::cout << "Creating model: " << Name << "\n";
 
-	GenerateLODData(NumLODs);
+	if (!GenerateLODData(NumLODs))
+	{
+		std::cout << "Failed to generate LOD meshes!\n";
+		return;
+	};
 
 	m_worldTransformsAllInstancesPerLOD.resize(NumLODs);
 	m_worldTransformsAllInstancesResourcePerLOD.resize(NumLODs);
+	m_modelLODData.clear();
 	m_modelLODData.resize(NumLODs);
 	for (int LOD = 0; LOD < NumLODs; LOD++)
 	{
+
+		//ALIGN_256(model.NumInstances * MATRIX4X4_NUMELEMENTS * sizeof(float))
 		m_worldTransformsAllInstancesPerLOD[LOD].reserve(NumInstances);
 
 		ModelLODSpecificData& lodData = m_modelLODData[LOD];
+
+		std::string modelLODSceneRootName = ModelDirectoryPath + "scene" + m_lodAffixTerm + std::to_string(LOD);
+
+		// scene_LOD_{N}.gltf
+		lodData.GLTFPath = modelLODSceneRootName + ".gltf";
+		lodData.BinPath = modelLODSceneRootName + ".bin";
 
 		// Extract data from GLTF
 		std::ifstream glTFFile{ lodData.GLTFPath };
 		if (!glTFFile.is_open())
 		{
 			std::cout << "Could not find .gltf at path: " + lodData.GLTFPath << "\n";
+			return;
 		}
 
 		nlohmann::json parsedglTF{ nlohmann::json::parse(glTFFile) };
@@ -42,10 +56,10 @@ Model::Model(std::string modelDirectoryPath, std::string name, int numLODs, int 
 		}
 
 		const UINT binFileSize = lodData.ModelJson.buffers[0].byteLength;
-		lodData.BinData = new ModelBinData(new byte[binFileSize], binFileSize);
+		lodData.BinData.resize(binFileSize);
 
 		binFile.seekg(0, std::ios::beg);
-		binFile.read((char*)lodData.BinData->binData, binFileSize);
+		binFile.read((char*)lodData.BinData.data(), binFileSize);
 	}
 
 	SetMeshes();
@@ -95,56 +109,123 @@ Model::~Model()
 // Later this is where we will implement the Garland-Heckbert Decimation via Pair Contraction algorithm
 // 
 
-struct AttributeBinData
-{
-	std::string Type;
-	std::variant<std::vector<float>, std::vector<DirectX::XMFLOAT2>, std::vector<DirectX::XMFLOAT3>, std::vector<DirectX::XMFLOAT4>> Data;
-};
 
-void Model::GenerateLODData(int numLODs)
+// Load each mesh primitive's vertex and indices data into separate buffers
+// Use the LOG algorithm to manipulate/decimate those
+// Write them back into the same locations as the original binary (turn remaining values to -inf)
+// Update the glTF counts for each attribute and index per mesh primitive
+bool Model::GenerateLODData(int numLODs)
 {
 	std::string modelBaseSceneBinPath = ModelDirectoryPath + "scene.bin";
 	std::string modelBaseSceneGLTFPath = ModelDirectoryPath + "scene.gltf";
+
+	// =========================================================================================
+	// Check if LOD bin/gltf files already exist
+	bool lodFilesExist = true;
+	for (int LOD = 0; LOD < NumLODs; LOD++)
+	{
+		std::string modelLODSceneRootPath = ModelDirectoryPath + "scene" + m_lodAffixTerm + std::to_string(LOD);
+
+		if (std::filesystem::exists(modelLODSceneRootPath + ".gltf"))
+		{
+			std::cout << "LOD " << LOD << " file exists for model, skipping generation\n";
+		}
+		else
+		{
+			// if even one level is not there, we will regenerate all
+			lodFilesExist = false;
+			break;
+		}
+	}
+
+	if (lodFilesExist) { return true; }
 
 	// Load up the bin and GLTF-----------------------------------------------------------------
 	std::ifstream glTFFile{ modelBaseSceneGLTFPath };
 	if (!glTFFile.is_open())
 	{
 		std::cout << "Could not find .gltf at path: " + modelBaseSceneGLTFPath << "\n";
+		return false;
 	}
 
 	nlohmann::json parsedglTF{ nlohmann::json::parse(glTFFile) };
 	ModelGLTF::ModelJson baseModelJson = parsedglTF.get<ModelGLTF::ModelJson>();
-
 	std::ifstream binFile{ modelBaseSceneBinPath, std::ios::binary };
 	if (!binFile.is_open())
 	{
 		std::cout << "Did not find binary at " << modelBaseSceneBinPath << "!\n";
-		return;
+		return false;
 	}
 
 	const UINT binFileSize = baseModelJson.buffers[0].byteLength;
-	std::shared_ptr<ModelBinData> baseModelBinData = std::make_shared<ModelBinData>(new byte[binFileSize], binFileSize);
-	byte*& baseModelBinValues = baseModelBinData.get()->binData;
+	std::vector<byte> baseModelBinData{};
+	baseModelBinData.resize(binFileSize);
 
 	binFile.seekg(0, std::ios::beg);
-	binFile.read((char*)baseModelBinValues, binFileSize);
+	binFile.read((char*)baseModelBinData.data(), binFileSize);
 
-	std::cout << "----------------- " << Name << " -------------------------\n";
+	// ======================================================================================================================
+	// Create copies of the bin and glTF for each LOD. 
+	// These will be later modified to contain new data: vertex/index data in the bin, and updated counts in the glTF
+	m_modelLODData.resize(numLODs);
+	for (int LOD = 0; LOD < NumLODs; LOD++)
+	{
+		std::string modelLODSceneRootName = ModelDirectoryPath + "scene" + m_lodAffixTerm + std::to_string(LOD);
 
+		// scene_LOD_{N}.gltf
+		m_modelLODData[LOD].GLTFPath = modelLODSceneRootName + ".gltf";
+		std::filesystem::copy_file(modelBaseSceneGLTFPath, m_modelLODData[LOD].GLTFPath, std::filesystem::copy_options::overwrite_existing);
+		std::cout << Name << ": Created " << m_modelLODData[LOD].GLTFPath << "\n";
+
+		// scene_LOD_{N}.bin
+		m_modelLODData[LOD].BinPath = modelLODSceneRootName + ".bin";
+		std::filesystem::copy_file(modelBaseSceneBinPath, m_modelLODData[LOD].BinPath, std::filesystem::copy_options::overwrite_existing);
+		std::cout << Name << ": Created " << m_modelLODData[LOD].BinPath << "\n";
+
+
+		// Load up the data for each LOD ---------------------------------------------------
+		std::ifstream lodGLTFFile{ m_modelLODData[LOD].GLTFPath };
+		if (!lodGLTFFile.is_open())
+		{
+			std::cout << "Could not find .gltf at path: " + m_modelLODData[LOD].GLTFPath << "\n";
+			return false;
+		}
+
+		nlohmann::json lodParsedglTF{ nlohmann::json::parse(lodGLTFFile) };
+		m_modelLODData[LOD].ModelJson = lodParsedglTF.get<ModelGLTF::ModelJson>();
+
+		std::ifstream lodBinFile{ m_modelLODData[LOD].BinPath, std::ios::binary };
+		if (!lodBinFile.is_open())
+		{
+			std::cout << "Did not find binary at " << m_modelLODData[LOD].BinPath << "!\n";
+			return false;
+		}
+		const UINT lodBinFileSize = m_modelLODData[LOD].ModelJson.buffers[0].byteLength;
+		m_modelLODData[LOD].BinData.resize(lodBinFileSize);
+		std::vector<byte>& lodModelBinValues = m_modelLODData[LOD].BinData;
+
+		lodBinFile.seekg(0, std::ios::beg);
+		lodBinFile.read((char*)lodModelBinValues.data(), lodBinFileSize);
+	}
+
+	// ======================================================================================================================
 	// Goal now is to create LOD mesh primitives for each OG mesh primitive and write them to a new binary and gltf for each LOD level
+	std::cout << "----------------- " << Name << " -------------------------\n";
 	for (ModelGLTF::Mesh glTFMesh : baseModelJson.meshes)
 	{
+		std::cout << glTFMesh.name << "\n";
 		for (ModelGLTF::MeshPrimitive glTFMeshPrimitive : glTFMesh.primitives)
 		{
 			nlohmann::json attributes = glTFMeshPrimitive.attributes;
 
-			std::unordered_map <std::string, AttributeBinData> attributeDataMap;
-			attributeDataMap.reserve(attributes.size());
+			std::unordered_map <std::string, LODRelevantBuffer> lodDataMap;
+			lodDataMap.reserve(attributes.size());
 
+			// -------------------------------------------------------------------------------------------------------------
+			// Get the vertex data for each attribute and store them as separate arrays for easy manipulation by the LOD mesh generator
 			for (auto& [attributeName, accessorIndex] : attributes.items())
 			{
-				AttributeBinData attributeBinData{};
+				LODRelevantBuffer vertexAttributeData{};
 
 				ModelGLTF::Accessor attributeAccessor = baseModelJson.accessors[accessorIndex.get<int>()];
 				ModelGLTF::BufferView attributeBufferViewInfo = baseModelJson.bufferViews[attributeAccessor.bufferView];
@@ -156,105 +237,220 @@ void Model::GenerateLODData(int numLODs)
 				std::string& attributeType = baseModelJson.accessors[accessorIndex.get<int>()].type;
 				if (attributeType == "VEC4") {
 					std::vector<DirectX::XMFLOAT4> attributeData(attributeAccessor.count);
-					memcpy(attributeData.data(), &baseModelBinValues[attributeLocation], attributeAllVerticesSize);
-					attributeBinData = { attributeType, attributeData };
+					memcpy(attributeData.data(), &baseModelBinData[attributeLocation], attributeAllVerticesSize);
+					vertexAttributeData = { attributeType, attributeData };
 				}
 				else if (attributeType == "VEC3") {
 					std::vector<DirectX::XMFLOAT3> attributeData(attributeAccessor.count);
-					memcpy(attributeData.data(), &baseModelBinValues[attributeLocation], attributeAllVerticesSize);
-					attributeBinData = { attributeType, attributeData };
+					memcpy(attributeData.data(), &baseModelBinData[attributeLocation], attributeAllVerticesSize);
+					vertexAttributeData = { attributeType, attributeData };
 				}
 				else if (attributeType == "VEC2") {
 					std::vector<DirectX::XMFLOAT2> attributeData(attributeAccessor.count);
-					memcpy(attributeData.data(), &baseModelBinValues[attributeLocation], attributeAllVerticesSize);
-					attributeBinData = { attributeType, attributeData };
+					memcpy(attributeData.data(), &baseModelBinData[attributeLocation], attributeAllVerticesSize);
+					vertexAttributeData = { attributeType, attributeData };
 				}
 				else if (attributeType == "SCALAR") {
 					std::vector<float> attributeData(attributeAccessor.count);
-					memcpy(attributeData.data(), &baseModelBinValues[attributeLocation], attributeAllVerticesSize);
-					attributeBinData = { attributeType, attributeData };
+					memcpy(attributeData.data(), &baseModelBinData[attributeLocation], attributeAllVerticesSize);
+					vertexAttributeData = { attributeType, attributeData };
 				}
 
-				attributeDataMap.emplace(attributeName, attributeBinData);
+				lodDataMap.emplace(attributeName, vertexAttributeData);
 			}
 
-			// Test if mappings are correct
-			/*for (auto& [attributeName, attributeBinData] : attributeDataMap)
-			{
-				std::cout << "................... " << attributeName << " .................\n";
+			// -------------------------------------------------------------------------------------------------------------
+			// Collect index data for this mesh primitive into its own buffer for easy manipulation
+			// Note that the index buffer view in a gltf file are not the unique indices, it is a list of consecutive indices that make up triangles (for mode ==4)
+			// e.g., 0, 1, 2, 0, 1, 3, 2, 3, 4 where the triangles are deduced as (0,1,2), (0,1,3), (2,3,4) by the pipeline automatically
+			LODRelevantBuffer indicesAttributeData{};
 
-				if (attributeBinData.Type == "VEC4")
+			ModelGLTF::Accessor indicesAccessor = baseModelJson.accessors[glTFMeshPrimitive.indices];
+			ModelGLTF::BufferView indicesBufferView = baseModelJson.bufferViews[indicesAccessor.bufferView];
+
+			int byteStride{};
+			switch (indicesAccessor.componentType)
+			{
+			case ModelGLTF::ComponentType::UInt:
+			case ModelGLTF::ComponentType::Float:
+				byteStride = 4;
+				break;
+
+			case ModelGLTF::ComponentType::Short:
+			case ModelGLTF::ComponentType::UShort:
+				byteStride = 2;
+				break;
+
+			case ModelGLTF::ComponentType::Byte:
+			case ModelGLTF::ComponentType::UByte:
+				byteStride = 1;
+				break;
+			}
+			// if the data in the bin is already int then number of elements for an int array should be the same, if not then we need to accomodate
+			std::vector<int> indices(indicesAccessor.count * (sizeof(int) / byteStride));
+			memcpy(indices.data(), &baseModelBinData[indicesAccessor.byteOffset + indicesBufferView.byteOffset], indicesAccessor.count * sizeof(int));
+			indicesAttributeData = { "SCALAR", indices };
+
+			lodDataMap.emplace("INDICES", indicesAttributeData);
+
+			// ======================================================================================================================
+			// Generate new vertex and index values
+			// Make a map of a map: [LOD, [Attribute, AttributeData]] where attribute refers to both the vertex attributes as well as index buffer
+			std::unordered_map <int, std::unordered_map <std::string, LODRelevantBuffer>> decimatedLODDataMapPerLOD{};
+			decimatedLODDataMapPerLOD.reserve(NumLODs);
+			for (int LOD = 0; LOD < NumLODs; LOD++)
+			{
+				decimatedLODDataMapPerLOD.emplace(LOD, lodDataMap);
+				DecimateMesh(decimatedLODDataMapPerLOD[LOD], LOD);
+			}
+
+			// =============================================================================================================================
+			// For each LOD, copy the decimated maps into the LOD scene_LOD_{N}.bin files with the new vertex/index values, and update the accessor/bufferView counts in the glTF
+			// Note that we are not moving any elements around in the binary, everything beyond the updated values will become inf and ignored by the renderer
+			for (auto& [LOD, lodDataMap] : decimatedLODDataMapPerLOD)
+			{
+				ModelGLTF::ModelJson& lodModelJson = m_modelLODData[LOD].ModelJson;
+
+				std::fstream lodBinFile{ m_modelLODData[LOD].BinPath, std::ios::in | std::ios::out | std::ios::binary };
+				if (!lodBinFile.is_open())
 				{
-					std::vector<DirectX::XMFLOAT4>& data = std::get<std::vector<DirectX::XMFLOAT4>>(attributeBinData.Data);
-					for (int i = 0; i < data.size(); i++)
-					{
-						std::cout << "(" << data[i].x << ", " << data[i].y << ", " << data[i].z << ", " << data[i].w << ")\n";
-					}
+					std::cout << "Did not find binary at " << m_modelLODData[LOD].BinPath << "!\n";
+					return false;
 				}
-				else if (attributeBinData.Type == "VEC3")
+
+				std::ifstream lodGLTFFile{ m_modelLODData[LOD].GLTFPath };
+				if (!lodGLTFFile.is_open())
 				{
-					std::vector<DirectX::XMFLOAT3>& data = std::get<std::vector<DirectX::XMFLOAT3>>(attributeBinData.Data);
-					for (int i = 0; i < data.size(); i++)
-					{
-						std::cout << "(" << data[i].x << ", " << data[i].y << ", " << data[i].z << ")\n";
-					}
+					std::cout << "Could not find .gltf at path: " + m_modelLODData[LOD].GLTFPath << "\n";
+					return false;
 				}
-				else if (attributeBinData.Type == "VEC2")
+				std::cout << "Parsing: " << m_modelLODData[LOD].GLTFPath << "\n";
+				nlohmann::json lodGlTFJson{ nlohmann::json::parse(lodGLTFFile) };
+				//lodGLTFFile >> lodGlTFJson;
+
+				// Vertex Attributes
+				for (auto& [attributeName, accessorIndexJson] : attributes.items())
 				{
-					std::vector<DirectX::XMFLOAT2>& data = std::get<std::vector<DirectX::XMFLOAT2>>(attributeBinData.Data);
-					for (int i = 0; i < data.size(); i++)
-					{
-						std::cout << "(" << data[i].x << ", " << data[i].y << ")\n";
+					LODRelevantBuffer& vertexAttributeData{ lodDataMap[attributeName] };
+
+					int accessorIndex = accessorIndexJson.get<int>();
+					ModelGLTF::Accessor attributeAccessor = lodModelJson.accessors[accessorIndex];
+					ModelGLTF::BufferView attributeBufferViewInfo = lodModelJson.bufferViews[attributeAccessor.bufferView];
+
+					UINT attributeLocation = static_cast<UINT>(attributeAccessor.byteOffset + attributeBufferViewInfo.byteOffset);
+					UINT attributeAllVerticesSize = static_cast<UINT>(attributeAccessor.count * attributeBufferViewInfo.byteStride);
+					UINT attributePerVertexSize = static_cast<UINT>(attributeBufferViewInfo.byteStride); // size of each vertex buffer attribute
+
+					// Overwrite the values in the lod bin files with the newly calculated buffers
+					std::string& attributeType = lodModelJson.accessors[accessorIndex].type;
+					if (attributeType == "VEC4") {
+						std::vector<DirectX::XMFLOAT4>& attributeData = std::get<std::vector<DirectX::XMFLOAT4>>(lodDataMap[attributeName].Data);
+						lodBinFile.seekg(attributeLocation, std::ios::beg);
+						lodBinFile.write((char*)attributeData.data(), attributeAllVerticesSize);
 					}
+					else if (attributeType == "VEC3") {
+						std::vector<DirectX::XMFLOAT3>& attributeData = std::get<std::vector<DirectX::XMFLOAT3>>(lodDataMap[attributeName].Data);
+						lodBinFile.seekg(attributeLocation, std::ios::beg);
+						lodBinFile.write((char*)attributeData.data(), attributeAllVerticesSize);
+					}
+					else if (attributeType == "VEC2") {
+						std::vector<DirectX::XMFLOAT2>& attributeData = std::get<std::vector<DirectX::XMFLOAT2>>(lodDataMap[attributeName].Data);
+						lodBinFile.seekg(attributeLocation, std::ios::beg);
+						lodBinFile.write((char*)attributeData.data(), attributeAllVerticesSize);
+					}
+					else if (attributeType == "SCALAR") {
+						std::vector<float>& attributeData = std::get<std::vector<float>>(lodDataMap[attributeName].Data);
+						lodBinFile.seekg(attributeLocation, std::ios::beg);
+						lodBinFile.write((char*)attributeData.data(), attributeAllVerticesSize);
+					}
+
+					lodGlTFJson["accessors"][accessorIndex]["count"] = lodDataMap[attributeName].ValidValuesCount;
+					std::cout << "Accessor: " << accessorIndex << " count " << lodGlTFJson["accessors"][accessorIndex]["count"] << "\n";
 				}
-				else if (attributeBinData.Type == "SCALAR")
+
+				// Overwrite the Index Buffer data in the lod bin and gltf
+				std::vector<int> indicesData = std::get<std::vector<int>>(lodDataMap["INDICES"].Data); //(indicesAccessor.count * (sizeof(int) / byteStride));
+				lodBinFile.seekg(static_cast<UINT>(indicesAccessor.byteOffset + indicesBufferView.byteOffset), std::ios::beg);
+				lodBinFile.write((char*)indicesData.data(), indicesAccessor.count * sizeof(int));
+				lodGlTFJson["accessors"][glTFMeshPrimitive.indices]["count"] = lodDataMap["INDICES"].ValidValuesCount;
+				std::cout << "Accessor: " << glTFMeshPrimitive.indices << " count " << lodGlTFJson["accessors"][glTFMeshPrimitive.indices]["count"] << "\n";
+				lodGLTFFile.close(); // safer to close first since the pointer has reached somewhere in the middle/end
+
+				std::ofstream outputFile{ m_modelLODData[LOD].GLTFPath, std::ios::trunc };
+				if (outputFile.is_open())
 				{
-					std::vector<float>& data = std::get<std::vector<float>>(attributeBinData.Data);
-					for (int i = 0; i < data.size(); i++)
-					{
-						std::cout << data[i] << "\n";
-					}
+					std::cout << "Copying to GLTF file\n";
+					outputFile << lodGlTFJson.dump(2);
 				}
-			}*/
+			}
 		}
 	}
+	return true;
+}
 
+// Reduce the number of vertices/triangles using the source values, turning the removed ones into inf
+void Model::DecimateMesh(std::unordered_map<std::string, LODRelevantBuffer>& lodDataMap, int lod)
+{
+	std::cout << "Decimating for LOD: " << lod << "\n";
 
+	LODRelevantBuffer& positionBufferContainer = lodDataMap["POSITION"];
+	std::vector<DirectX::XMFLOAT3>& positionBufferData = std::get <std::vector<DirectX::XMFLOAT3>>(positionBufferContainer.Data);
+	UINT newValidVertexCount = positionBufferData.size() / (1 + lod);
+	UINT totalVertexCount = positionBufferData.size();
 
-
-
-
-
-
-
-
-	m_modelLODData.resize(numLODs);
-	for (int LOD = 0; LOD < NumLODs; LOD++)
+	for (auto& [name, attributeLodDataContainer] : lodDataMap)
 	{
-		std::string modelLODSceneRootName = ModelDirectoryPath + "scene" + m_lodAffixTerm + std::to_string(LOD);
-		//std::cout << modelLODSceneRootName << "\n";
+		if (name == "INDICES")
+		{
+			std::vector<int>& indicesData = std::get< std::vector<int>>(attributeLodDataContainer.Data);
+			std::vector<int> newIndicesData{};
+			newIndicesData.resize(indicesData.size());
 
-		// scene_LOD_{N}.bin
-		m_modelLODData[LOD].BinPath = modelLODSceneRootName + ".bin";
-		std::filesystem::copy_file(modelBaseSceneBinPath, m_modelLODData[LOD].BinPath, std::filesystem::copy_options::overwrite_existing);
-		std::cout << Name << ": Created " << m_modelLODData[LOD].BinPath << "\n";
+			int j = 0;
+			// We need to move in sets of 3 (1 triangle at a time) and remove the entire triangle if even one of its vertices is decimated
+			for (int i = 0; i < indicesData.size() - 3; i += 3)
+			{
+				if (indicesData[i] >= newValidVertexCount
+					|| indicesData[i + 1] >= newValidVertexCount
+					|| indicesData[i + 2] >= newValidVertexCount)
+				{
+					continue;
+				}
 
-		// scene_LOD_{N}.gltf
-		m_modelLODData[LOD].GLTFPath = modelLODSceneRootName + ".gltf";
-		std::filesystem::copy_file(modelBaseSceneGLTFPath, m_modelLODData[LOD].GLTFPath, std::filesystem::copy_options::overwrite_existing);
-		std::cout << Name << ": Created " << m_modelLODData[LOD].GLTFPath << "\n";
+				memcpy(newIndicesData.data() + j, indicesData.data() + i, 3 * sizeof(int));
+				j += 3;
+			}
 
+			if (j < indicesData.size())
+			{
+				// set the remaining to inf
+				memset(newIndicesData.data() + j, INFINITE, (indicesData.size() - j) * sizeof(int));
+			}
+			memcpy(indicesData.data(), newIndicesData.data(), indicesData.size() * sizeof(int)); // overwrite the original
+			attributeLodDataContainer.ValidValuesCount = j;
+			continue;
+		}
+
+		// For testing purposes, we're keeping the original data upto a reduced vertex count, and setting the rest to INFINITE
+		std::string& attributeType = attributeLodDataContainer.Type;
+		if (attributeType == "VEC4") {
+			std::vector<DirectX::XMFLOAT4>& attributeData = std::get<std::vector<DirectX::XMFLOAT4>>(lodDataMap[name].Data);
+			memset(attributeData.data() + newValidVertexCount, INFINITE, (totalVertexCount - newValidVertexCount) * sizeof(DirectX::XMFLOAT4));
+		}
+		else if (attributeType == "VEC3") {
+			std::vector<DirectX::XMFLOAT3>& attributeData = std::get<std::vector<DirectX::XMFLOAT3>>(lodDataMap[name].Data);
+			memset(attributeData.data() + newValidVertexCount, INFINITE, (totalVertexCount - newValidVertexCount) * sizeof(DirectX::XMFLOAT3));
+		}
+		else if (attributeType == "VEC2") {
+			std::vector<DirectX::XMFLOAT2>& attributeData = std::get<std::vector<DirectX::XMFLOAT2>>(lodDataMap[name].Data);
+			memset(attributeData.data() + newValidVertexCount, INFINITE, (totalVertexCount - newValidVertexCount) * sizeof(DirectX::XMFLOAT2));
+		}
+		else if (attributeType == "SCALAR") {
+			std::vector<float>& attributeData = std::get<std::vector<float>>(lodDataMap[name].Data);
+			memset(attributeData.data() + newValidVertexCount, INFINITE, (totalVertexCount - newValidVertexCount) * sizeof(float));
+		}
+		attributeLodDataContainer.ValidValuesCount = newValidVertexCount;
 	}
-
-	//ModelGLTF::Accessor attributeAccessor = modelJsonLOD.accessors[accessorIndex.get<int>()];
-	//ModelGLTF::BufferView attributeBufferViewInfo = modelJsonLOD.bufferViews[attributeAccessor.bufferView];
-
-	//std::vector<D3D12_VERTEX_BUFFER_VIEW>& meshPrimitiveVBVs = meshPrimitive.LODSpecificData[LOD].VertexBufferViews;
-	//D3D12_VERTEX_BUFFER_VIEW vertexBufferView{};
-	//vertexBufferView.BufferLocation = m_modelLODData[LOD].BinResource->GetGPUVirtualAddress() + attributeAccessor.byteOffset + attributeBufferViewInfo.byteOffset;
-	//vertexBufferView.SizeInBytes = attributeAccessor.count * attributeBufferViewInfo.byteStride;
-	//vertexBufferView.StrideInBytes = attributeBufferViewInfo.byteStride; // size of each vertex buffer position attribute
-
 }
 
 bool Model::CreateCommandAllocators(ComPtr<ID3D12Device>& device, const int numFrameBuffers)
@@ -791,6 +987,7 @@ void Model::SetMeshShaders(Mesh& mesh)
 	{
 		MeshPrimitive& meshPrimitive = mesh.Primitives[i];
 		meshPrimitive.Shaders.clear();
+		meshPrimitive.Shaders.reserve(2);
 
 		// TODO: Make generic for any type of shader
 		Shader vertexShader{};
@@ -808,3 +1005,60 @@ void Model::SetMeshShaders(Mesh& mesh)
 		meshPrimitive.Shaders.push_back(pixelShader);
 	}
 }
+
+
+
+// Test if mappings are correct
+/*for (auto& [attributeName, attributeBinData] : attributeDataMap)
+{
+	std::cout << "................... " << attributeName << " .................\n";
+
+	if (attributeBinData.Type == "VEC4")
+	{
+		std::vector<DirectX::XMFLOAT4>& data = std::get<std::vector<DirectX::XMFLOAT4>>(attributeBinData.Data);
+		for (int i = 0; i < data.size(); i++)
+		{
+			std::cout << "(" << data[i].x << ", " << data[i].y << ", " << data[i].z << ", " << data[i].w << ")\n";
+		}
+	}
+	else if (attributeBinData.Type == "VEC3")
+	{
+		std::vector<DirectX::XMFLOAT3>& data = std::get<std::vector<DirectX::XMFLOAT3>>(attributeBinData.Data);
+		for (int i = 0; i < data.size(); i++)
+		{
+			std::cout << "(" << data[i].x << ", " << data[i].y << ", " << data[i].z << ")\n";
+		}
+	}
+	else if (attributeBinData.Type == "VEC2")
+	{
+		std::vector<DirectX::XMFLOAT2>& data = std::get<std::vector<DirectX::XMFLOAT2>>(attributeBinData.Data);
+		for (int i = 0; i < data.size(); i++)
+		{
+			std::cout << "(" << data[i].x << ", " << data[i].y << ")\n";
+		}
+	}
+	else if (attributeBinData.Type == "SCALAR")
+	{
+		std::vector<float>& data = std::get<std::vector<float>>(attributeBinData.Data);
+		for (int i = 0; i < data.size(); i++)
+		{
+			std::cout << data[i] << "\n";
+		}
+	}
+
+	// for (auto& [attributeName, attributeBinData] : lodDataMap)
+	//{
+	//	if (attributeName == "INDICES")
+	//	{
+	//		//std::cout << "................... " << attributeName << " .................\n";
+	//		std::cout << "Byte stride: " << byteStride << "\n";
+	//		std::vector<int>& data = std::get<std::vector<int>>(attributeBinData.Data);
+	//		std::cout << "Data count: " << data.size() << "\n";
+	//		for (int i = 0; i < data.size(); i++)
+	//		{
+	//			std::cout << "[" << i << ": " << data[i] << "], ";
+	//		}
+	//	}
+	//}
+	//std::cout << "\n";
+}*/

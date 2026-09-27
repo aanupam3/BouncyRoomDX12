@@ -53,7 +53,14 @@ bool RenderingEngineD3D12::Init(Scene& scene)
 			metric->DataPerFrame.resize(m_benchmarker->TotalMeasurementFramesCount);
 			if (Benchmarker::GpuMetric* gpuMetric = dynamic_cast<Benchmarker::GpuMetric*>(metric.get()))
 			{
-				CreateTimestampQueryHeapAndResource(*gpuMetric);
+				if (metricType == Benchmarker::GPU_ALL_MODELS_DRAW_TIME || metricType == Benchmarker::GPU_TOTAL_FRAME_TIME)
+				{
+					CreateTimestampQueryHeapAndResource(*gpuMetric, kFrameBufferCount * 2);
+				}
+				else
+				{
+					CreateTimestampQueryHeapAndResource(*gpuMetric, 2);
+				}
 			}
 		}
 
@@ -139,19 +146,19 @@ bool RenderingEngineD3D12::Init(Scene& scene)
 		//m_worldTransformsAllInstancesResourcePerLOD
 		for (int LOD = 0; LOD < model.NumLODs; LOD++)
 		{
-			const ModelBinData* modelBinData = model.GetBinData(LOD);
+			std::vector<byte>& modelBinData = model.GetBinData(LOD);
 			ComPtr<ID3D12Resource>& modelBinResource = model.GetBinResource(LOD);
-			CHECK_FAIL(CreateBufferResource(modelBinResource, modelBinData->binDataSize), "Failed to CreateBufferResource for ModelBin, Model: " + model.Name);
-			CHECK_FAIL(UploadBuffer(modelBinResource.Get(), modelBinData->binData, modelBinData->binDataSize), "Failed to UploadBuffer for ModelBin, Model: " + model.Name);
+			CHECK_FAIL(CreateBufferResource(modelBinResource, modelBinData.size()), "Failed to CreateBufferResource for ModelBin, Model: " + model.Name);
+			CHECK_FAIL(UploadBuffer(modelBinResource.Get(), modelBinData.data(), modelBinData.size()), "Failed to UploadBuffer for ModelBin, Model: " + model.Name);
 
 			// Create the resource to store root node transform data for all instances contiguously (used by shader later when formulating the wvp)
 			// Uploading only in Init() since instances are not moving
 			ComPtr<ID3D12Resource>& modelWorldTransformsAllInstancesResource = model.GetWorldTransformsAllInstancesResourceAtLOD(LOD);
-			std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>>& modelWorldTransformsAllInstances = model.GetWorldTransformsAllInstancesAtLOD(LOD);
+			std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>>& modelWorldTransformsAllInstancesAtLOD = model.GetWorldTransformsAllInstancesAtLOD(LOD);
 			CHECK_FAIL(CreateBufferResource(modelWorldTransformsAllInstancesResource, ALIGN_256(model.NumInstances * MATRIX4X4_NUMELEMENTS * sizeof(float))), "Failed to CreateBufferResource for m_worldTransformsAllInstancesResourcePerLOD, Model: " + model.Name);
 			UploadBuffer(modelWorldTransformsAllInstancesResource.Get(),
-				reinterpret_cast<byte*>(modelWorldTransformsAllInstances.data()),
-				ALIGN_256(modelWorldTransformsAllInstances.size() * MATRIX4X4_NUMELEMENTS * sizeof(float))
+				reinterpret_cast<byte*>(modelWorldTransformsAllInstancesAtLOD.data()),
+				modelWorldTransformsAllInstancesAtLOD.size() * MATRIX4X4_NUMELEMENTS * sizeof(float)
 			);
 		}
 
@@ -178,7 +185,7 @@ bool RenderingEngineD3D12::Init(Scene& scene)
 				CHECK_FAIL(UploadBuffer(
 					meshPrimitive.MeshPrimitiveModelSpaceTransformBufferResource.Get(),
 					reinterpret_cast<byte*>(meshNode.NodeTransform.GetTransformMatrixArray().data()),
-					ALIGN_256(MATRIX4X4_NUMELEMENTS * sizeof(float))
+					MATRIX4X4_NUMELEMENTS * sizeof(float)
 				), "Failed to Upload buffer for MeshPrimitiveModelSpaceTransformBufferResource, Model: " + model.Name + ", MeshIndex: " + std::to_string(i)); // Currently parts of a model are not moving w.r.t each other, so we assume these are constant by uploading them once in Init() 
 
 				// Upload the color factors data
@@ -186,7 +193,7 @@ bool RenderingEngineD3D12::Init(Scene& scene)
 				CHECK_FAIL(UploadBuffer(
 					meshPrimitive.ColorFactorsResource.Get(),
 					reinterpret_cast<byte*>(&meshPrimitive.ColorFactorsData),
-					ALIGN_256(sizeof(ColorFactors))), "");
+					sizeof(ColorFactors)), "");
 
 				// Create Descriptor Heap -----------------------------------------------------------------
 				D3D12_DESCRIPTOR_HEAP_DESC primitiveShaderVisibleDescriptor_HeapDesc{};
@@ -305,7 +312,7 @@ bool RenderingEngineD3D12::ResetSceneForInstances(Scene& scene)
 			CHECK_FAIL(CreateBufferResource(modelWorldTransformsAllInstancesResource, ALIGN_256(model.NumInstances * MATRIX4X4_NUMELEMENTS * sizeof(float))), "Failed to CreateBufferResource for m_worldTransformsAllInstancesResourcePerLOD, Model: " + model.Name);
 			UploadBuffer(modelWorldTransformsAllInstancesResource.Get(),
 				reinterpret_cast<byte*>(modelWorldTransformsAllInstances.data()),
-				ALIGN_256(modelWorldTransformsAllInstances.size() * MATRIX4X4_NUMELEMENTS * sizeof(float))
+				modelWorldTransformsAllInstances.size() * MATRIX4X4_NUMELEMENTS * sizeof(float)
 			);
 		}
 
@@ -518,7 +525,7 @@ bool RenderingEngineD3D12::CreateSwapChain()
 	PROMPTFAILHR(hr, "Failed to create swap chain");
 
 	m_swapChain = static_cast<IDXGISwapChain3*>(tempSwapChain);
-	m_currentFrameIndex = m_swapChain->GetCurrentBackBufferIndex();
+	m_currentBackbufferIndex = m_swapChain->GetCurrentBackBufferIndex();
 
 	return true;
 }
@@ -682,21 +689,21 @@ bool RenderingEngineD3D12::WaitForPreviousFrame()
 {
 	HRESULT hr;
 
-	m_currentFrameIndex = m_swapChain->GetCurrentBackBufferIndex();
+	m_currentBackbufferIndex = m_swapChain->GetCurrentBackBufferIndex();
 	//std::cout << "Current back buffer index: " << m_currentFrameIndex << "\n";
 
-	if (m_fencesGPU[m_currentFrameIndex]->GetCompletedValue() < m_fenceValuesCPU[m_currentFrameIndex])
+	if (m_fencesGPU[m_currentBackbufferIndex]->GetCompletedValue() < m_fenceValuesCPU[m_currentBackbufferIndex])
 	{
-		hr = m_fencesGPU[m_currentFrameIndex]->SetEventOnCompletion(m_fenceValuesCPU[m_currentFrameIndex], m_fenceEvent);
+		hr = m_fencesGPU[m_currentBackbufferIndex]->SetEventOnCompletion(m_fenceValuesCPU[m_currentBackbufferIndex], m_fenceEvent);
 
-		PROMPTFAILHR(hr, "Failed to set event on completion for frame index " + std::to_string(m_currentFrameIndex));
+		PROMPTFAILHR(hr, "Failed to set event on completion for frame index " + std::to_string(m_currentBackbufferIndex));
 
 		hr = WaitForSingleObject(m_fenceEvent, INFINITE);
 
-		PROMPTFAILHR(hr, "Failed to wait for fence event for frame index " + std::to_string(m_currentFrameIndex));
+		PROMPTFAILHR(hr, "Failed to wait for fence event for frame index " + std::to_string(m_currentBackbufferIndex));
 	}
 
-	m_fenceValuesCPU[m_currentFrameIndex]++;
+	m_fenceValuesCPU[m_currentBackbufferIndex]++;
 
 	return true;
 
@@ -726,7 +733,7 @@ bool RenderingEngineD3D12::UploadSceneData(Scene& scene)
 			std::vector<std::array<float, MATRIX4X4_NUMELEMENTS>>& modelWorldTransformsAllInstances = model.GetWorldTransformsAllInstancesAtLOD(LOD);
 			UploadBuffer(modelWorldTransformsAllInstancesResource.Get(),
 				reinterpret_cast<byte*>(modelWorldTransformsAllInstances.data()),
-				ALIGN_256(modelWorldTransformsAllInstances.size() * MATRIX4X4_NUMELEMENTS * sizeof(float))
+				modelWorldTransformsAllInstances.size() * MATRIX4X4_NUMELEMENTS * sizeof(float)
 			);
 		}
 
@@ -777,17 +784,34 @@ bool RenderingEngineD3D12::Render(Scene& scene)
 	WaitForPreviousFrame();
 	MEASURE_STOP(Benchmarker::CPU_WAIT_FOR_PREVIOUS_FRAME_TIME, m_benchmarker);
 
-	hr = m_commonCommandAllocators[m_currentFrameIndex]->Reset();
-	PROMPTFAILHR(hr, "Failed to reset COMMON command allocator");
-
-	// Clear frame and set up RTV to be a render target --------------------------------------
-	hr = m_commonCommandLists[0]->Reset(m_commonCommandAllocators[m_currentFrameIndex].Get(), nullptr);
-	PROMPTFAILHR(hr, "Failed to reset COMMON command list A");
-
 	static Benchmarker::GpuMetric* totalGpuFrameTimeCounter{ m_benchmarker ? totalGpuFrameTimeCounter = dynamic_cast<Benchmarker::GpuMetric*>(m_benchmarker->GeneralMetrics[Benchmarker::GPU_TOTAL_FRAME_TIME].get()) : nullptr };
 	if (m_benchmarker)
 	{
-		ComPtr<ID3D12CommandAllocator>& BenchmarkerCommandAllocator{ m_benchmarker->CommandAllocators[m_currentFrameIndex] };
+		void* mapped = nullptr;
+		size_t timestampsSize = 2 * sizeof(UINT64) * kFrameBufferCount;
+		D3D12_RANGE timestampRange{ 0, timestampsSize };
+		totalGpuFrameTimeCounter->QueryResource->Map(0, &timestampRange, &mapped);
+
+		UINT64* mappedValues = (UINT64*)mapped + m_currentBackbufferIndex * 2;
+		double gpuTimeFrame = 1000.0 * (mappedValues[1] - mappedValues[0]) / (double)m_benchmarker->GpuTimestampFrequency;
+
+		//std::cout << mappedValues[1] << " - " << mappedValues[0] << " = " << mappedValues[1] - mappedValues[0] << ", " << gpuTimeFrame << "\n";
+		totalGpuFrameTimeCounter->DataPerFrame[m_benchmarker->CurrentMeasurementFrameCount] = gpuTimeFrame;
+
+		totalGpuFrameTimeCounter->QueryResource->Unmap(0, nullptr);
+	}
+
+
+	hr = m_commonCommandAllocators[m_currentBackbufferIndex]->Reset();
+	PROMPTFAILHR(hr, "Failed to reset COMMON command allocator");
+
+	// Clear frame and set up RTV to be a render target --------------------------------------
+	hr = m_commonCommandLists[0]->Reset(m_commonCommandAllocators[m_currentBackbufferIndex].Get(), nullptr);
+	PROMPTFAILHR(hr, "Failed to reset COMMON command list A");
+
+	if (m_benchmarker)
+	{
+		ComPtr<ID3D12CommandAllocator>& BenchmarkerCommandAllocator{ m_benchmarker->CommandAllocators[m_currentBackbufferIndex] };
 		hr = BenchmarkerCommandAllocator->Reset();
 		PROMPTFAILHR(hr, "Failed to reset BENCHMARKER command allocator");
 
@@ -797,30 +821,23 @@ bool RenderingEngineD3D12::Render(Scene& scene)
 		// The GPU tickers are being recorded in different command lists
 		// This is because we don't have 1 single command list where all draws happen,
 		// So we record the time on independent lists and order the lists to execute around the others lists accordingly
-		m_benchmarker->CommandLists[0]->EndQuery(totalGpuFrameTimeCounter->QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
-
-		D3D12_RESOURCE_BARRIER queryBarrier = CD3DX12_RESOURCE_BARRIER::Transition(
-			totalGpuFrameTimeCounter->QueryResource.Get(),
-			D3D12_RESOURCE_STATE_COMMON,
-			D3D12_RESOURCE_STATE_COPY_DEST
-		);
-		m_benchmarker->CommandLists[0]->ResourceBarrier(1, &queryBarrier);
+		m_benchmarker->CommandLists[0]->EndQuery(totalGpuFrameTimeCounter->QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, m_currentBackbufferIndex * 2);
 
 		m_benchmarker->CommandLists[0]->ResolveQueryData(
 			totalGpuFrameTimeCounter->QueryHeap.Get(),
-			D3D12_QUERY_TYPE_TIMESTAMP, 0, 1,
+			D3D12_QUERY_TYPE_TIMESTAMP, m_currentBackbufferIndex * 2, 1,
 			totalGpuFrameTimeCounter->QueryResource.Get(),
-			0);
+			m_currentBackbufferIndex * 2 * sizeof(UINT64));
 
 		m_benchmarker->CommandLists[0]->Close();
 	}
 
 
-	CD3DX12_CPU_DESCRIPTOR_HANDLE rtvDescriptorHandle{ m_rtvDescriptorHeap->GetCPUDescriptorHandleForHeapStart(), m_currentFrameIndex, m_rtvDescriptorSize };
+	CD3DX12_CPU_DESCRIPTOR_HANDLE rtvDescriptorHandle{ m_rtvDescriptorHeap->GetCPUDescriptorHandleForHeapStart(), m_currentBackbufferIndex, m_rtvDescriptorSize };
 	CD3DX12_CPU_DESCRIPTOR_HANDLE dsDescriptorHandle{ m_depthStencilDescriptorHeap->GetCPUDescriptorHandleForHeapStart() };
 
 	D3D12_RESOURCE_BARRIER barrier = CD3DX12_RESOURCE_BARRIER::Transition(
-		m_renderTargets[m_currentFrameIndex].Get(),
+		m_renderTargets[m_currentBackbufferIndex].Get(),
 		D3D12_RESOURCE_STATE_PRESENT,
 		D3D12_RESOURCE_STATE_RENDER_TARGET
 	);
@@ -855,10 +872,10 @@ bool RenderingEngineD3D12::Render(Scene& scene)
 	MEASURE_STOP(Benchmarker::CPU_WAIT_FOR_ALL_DRAWCOMMANDLISTS_RECORDING_TIME, m_benchmarker);
 
 	// Return RTV back to PRESENT on a new command list-----------------------------------------------------------
-	hr = m_commonCommandLists[1]->Reset(m_commonCommandAllocators[m_currentFrameIndex].Get(), nullptr);
+	hr = m_commonCommandLists[1]->Reset(m_commonCommandAllocators[m_currentBackbufferIndex].Get(), nullptr);
 	PROMPTFAILHR(hr, "Failed to reset COMMON command list B");
 	D3D12_RESOURCE_BARRIER barrier2 = CD3DX12_RESOURCE_BARRIER::Transition(
-		m_renderTargets[m_currentFrameIndex].Get(),
+		m_renderTargets[m_currentBackbufferIndex].Get(),
 		D3D12_RESOURCE_STATE_RENDER_TARGET,
 		D3D12_RESOURCE_STATE_PRESENT
 	);
@@ -867,23 +884,18 @@ bool RenderingEngineD3D12::Render(Scene& scene)
 
 	if (m_benchmarker)
 	{
-		hr = m_benchmarker->CommandLists[1]->Reset(m_benchmarker->CommandAllocators[m_currentFrameIndex].Get(), nullptr);
+		// Reset Command List 1 here and not together with Command List 0 since you can only have 1 recording command list on the same command allocator at a given tim
+		// So we have to wait for Command list 0 to finish recording and Close() it first.
+		hr = m_benchmarker->CommandLists[1]->Reset(m_benchmarker->CommandAllocators[m_currentBackbufferIndex].Get(), nullptr);
 		PROMPTFAILHR(hr, "Failed to reset BENCHMARKER command list 1");
 
-		m_benchmarker->CommandLists[1]->EndQuery(totalGpuFrameTimeCounter->QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+		m_benchmarker->CommandLists[1]->EndQuery(totalGpuFrameTimeCounter->QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, (m_currentBackbufferIndex * 2) + 1);
 
 		m_benchmarker->CommandLists[1]->ResolveQueryData(
 			totalGpuFrameTimeCounter->QueryHeap.Get(),
-			D3D12_QUERY_TYPE_TIMESTAMP, 1, 1,
+			D3D12_QUERY_TYPE_TIMESTAMP, (m_currentBackbufferIndex * 2) + 1, 1,
 			totalGpuFrameTimeCounter->QueryResource.Get(),
-			sizeof(UINT64));
-
-		D3D12_RESOURCE_BARRIER queryBarrier = CD3DX12_RESOURCE_BARRIER::Transition(
-			totalGpuFrameTimeCounter->QueryResource.Get(),
-			D3D12_RESOURCE_STATE_COPY_DEST,
-			D3D12_RESOURCE_STATE_COMMON
-		);
-		m_benchmarker->CommandLists[1]->ResourceBarrier(1, &queryBarrier);
+			(1 + m_currentBackbufferIndex * 2) * sizeof(UINT64));
 
 		m_benchmarker->CommandLists[1]->Close();
 	}
@@ -901,26 +913,16 @@ bool RenderingEngineD3D12::Render(Scene& scene)
 
 	m_commandQueue->ExecuteCommandLists(m_allCommandLists.size(), m_allCommandLists.data());
 
-	hr = m_commandQueue->Signal(m_fencesGPU[m_currentFrameIndex].Get(), m_fenceValuesCPU[m_currentFrameIndex]);
+	hr = m_commandQueue->Signal(m_fencesGPU[m_currentBackbufferIndex].Get(), m_fenceValuesCPU[m_currentBackbufferIndex]);
 	PROMPTFAILHR(hr, "Failed to signal fence with error ");
 
 	MEASURE_START(Benchmarker::PRESENT_TIME, m_benchmarker);
 	hr = m_swapChain->Present(VSYNC, 0);
 	MEASURE_STOP(Benchmarker::PRESENT_TIME, m_benchmarker);
 
-	const std::string msg = "Failed to present backbuffer at index " + std::to_string(m_currentFrameIndex) + "\n";
+	const std::string msg = "Failed to present backbuffer at index " + std::to_string(m_currentBackbufferIndex) + "\n";
 	PROMPTFAILHR(hr, msg.c_str());
 
-	if (m_benchmarker)
-	{
-		void* mapped = nullptr;
-		D3D12_RANGE timestampRangeBegin{ 0,2 * sizeof(UINT64) }; // 2 since start and stop values
-		totalGpuFrameTimeCounter->QueryResource->Map(0, &timestampRangeBegin, &mapped);
-
-		UINT64* mappedValues = (UINT64*)mapped;
-		double gpuTimeFrame = 1000.0 * (mappedValues[1] - mappedValues[0]) / (double)m_benchmarker->GpuTimestampFrequency;
-		totalGpuFrameTimeCounter->DataPerFrame[m_benchmarker->CurrentMeasurementFrameCount] = gpuTimeFrame;
-	}
 
 	/*if (m_benchmarker)
 	{
@@ -968,12 +970,12 @@ bool RenderingEngineD3D12::DrawModelInstances(Scene& scene, Model& model)
 
 		ResetEvent(model.DrawEvent);
 		//std::cout << Name << ": Resetting command allocator\n";
-		HRESULT hr = model.GetCommandAllocator(m_currentFrameIndex)->Reset();
+		HRESULT hr = model.GetCommandAllocator(m_currentBackbufferIndex)->Reset();
 		PROMPTFAILHR(hr, "Failed to reset MODEL command allocator");
 
 		// reset, now ready for recording
 		//std::cout << Name << ": Resetting command list\n";
-		hr = modelCommandList->Reset(model.GetCommandAllocator(m_currentFrameIndex).Get(), nullptr);
+		hr = modelCommandList->Reset(model.GetCommandAllocator(m_currentBackbufferIndex).Get(), nullptr);
 		PROMPTFAILHR(hr, "Failed to reset command LIST");
 
 		if (m_benchmarker)
@@ -983,7 +985,7 @@ bool RenderingEngineD3D12::DrawModelInstances(Scene& scene, Model& model)
 		}
 
 		// need to get the descriptor handle so we can set it as the render target in output merger stage of pipeline
-		CD3DX12_CPU_DESCRIPTOR_HANDLE rtvDescriptorHandle{ m_rtvDescriptorHeap->GetCPUDescriptorHandleForHeapStart(), m_currentFrameIndex, m_rtvDescriptorSize };
+		CD3DX12_CPU_DESCRIPTOR_HANDLE rtvDescriptorHandle{ m_rtvDescriptorHeap->GetCPUDescriptorHandleForHeapStart(), m_currentBackbufferIndex, m_rtvDescriptorSize };
 		CD3DX12_CPU_DESCRIPTOR_HANDLE dsDescriptorHandle{ m_depthStencilDescriptorHeap->GetCPUDescriptorHandleForHeapStart() };
 
 		// If RTsSingleHandleToDescriptorRange (3rd arg) is TRUE, 
@@ -1076,12 +1078,12 @@ bool RenderingEngineD3D12::DrawModelInstances(Scene& scene, Model& model)
 			modelCommandList->EndQuery(gpuPerModelPipelineStats->QueryHeap.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0);
 
 			// Read the gpu per model draw time ----------------------------------------------------------------------------
-			D3D12_RESOURCE_BARRIER queryBarrier = CD3DX12_RESOURCE_BARRIER::Transition(
+			/*D3D12_RESOURCE_BARRIER queryBarrier = CD3DX12_RESOURCE_BARRIER::Transition(
 				gpuPerModelDrawTime->QueryResource.Get(),
 				D3D12_RESOURCE_STATE_COMMON,
 				D3D12_RESOURCE_STATE_COPY_DEST
 			);
-			modelCommandList->ResourceBarrier(1, &queryBarrier);
+			modelCommandList->ResourceBarrier(1, &queryBarrier);*/
 
 			modelCommandList->ResolveQueryData(
 				gpuPerModelDrawTime->QueryHeap.Get(),
@@ -1090,8 +1092,8 @@ bool RenderingEngineD3D12::DrawModelInstances(Scene& scene, Model& model)
 				0);
 
 			void* mapped = nullptr;
-			D3D12_RANGE timestampRangeBegin{ 0,2 * sizeof(UINT64) }; // 2 since start and stop values
-			gpuPerModelDrawTime->QueryResource->Map(0, &timestampRangeBegin, &mapped);
+			D3D12_RANGE timestampRange{ 0,2 * sizeof(UINT64) }; // 2 since start and stop values
+			gpuPerModelDrawTime->QueryResource->Map(0, &timestampRange, &mapped);
 
 			UINT64* mappedValues = (UINT64*)mapped;
 			double gpuTimeFrame = 1000.0 * (mappedValues[1] - mappedValues[0]) / (double)m_benchmarker->GpuTimestampFrequency;
@@ -1164,30 +1166,30 @@ bool RenderingEngineD3D12::CreatePipelineStatsQueryHeapAndResource(Benchmarker::
 	);
 }
 
-bool RenderingEngineD3D12::CreateTimestampQueryHeapAndResource(Benchmarker::GpuMetric& gpuMetric)
+bool RenderingEngineD3D12::CreateTimestampQueryHeapAndResource(Benchmarker::GpuMetric& gpuMetric, int numElements)
 {
-	D3D12_QUERY_HEAP_DESC timestampQueryHeapDesc{};
-	timestampQueryHeapDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-	timestampQueryHeapDesc.Count = 2;
-	HRESULT hr = m_device->CreateQueryHeap(&timestampQueryHeapDesc, IID_PPV_ARGS(gpuMetric.QueryHeap.GetAddressOf()));
+	D3D12_QUERY_HEAP_DESC gpuMetricTimestampQueryHeapDesc{};
+	gpuMetricTimestampQueryHeapDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+	gpuMetricTimestampQueryHeapDesc.Count = numElements;
+	HRESULT hr = m_device->CreateQueryHeap(&gpuMetricTimestampQueryHeapDesc, IID_PPV_ARGS(gpuMetric.QueryHeap.GetAddressOf()));
 	PROMPTFAILHR(hr, "Failed to create timestamp query heap. ");
 
-	D3D12_HEAP_PROPERTIES timestampDataResourceHeapProperties{ D3D12_HEAP_TYPE_READBACK };
-	D3D12_RESOURCE_DESC timestampDataResourceDesc{};
-	timestampDataResourceDesc.Alignment = 0;
-	timestampDataResourceDesc.DepthOrArraySize = 1;
-	timestampDataResourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	timestampDataResourceDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
-	timestampDataResourceDesc.Format = DXGI_FORMAT_UNKNOWN;
-	timestampDataResourceDesc.Height = 1;
-	timestampDataResourceDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-	timestampDataResourceDesc.MipLevels = 1;
-	timestampDataResourceDesc.SampleDesc = { 1, 0 };
-	timestampDataResourceDesc.Width = 2 * sizeof(UINT64);
+	D3D12_HEAP_PROPERTIES gpuMetricDataResourceHeapProperties{ D3D12_HEAP_TYPE_READBACK };
+	D3D12_RESOURCE_DESC gpuMetricDataResourceDesc{};
+	gpuMetricDataResourceDesc.Alignment = 0;
+	gpuMetricDataResourceDesc.DepthOrArraySize = 1;
+	gpuMetricDataResourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	gpuMetricDataResourceDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+	gpuMetricDataResourceDesc.Format = DXGI_FORMAT_UNKNOWN;
+	gpuMetricDataResourceDesc.Height = 1;
+	gpuMetricDataResourceDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	gpuMetricDataResourceDesc.MipLevels = 1;
+	gpuMetricDataResourceDesc.SampleDesc = { 1, 0 };
+	gpuMetricDataResourceDesc.Width = numElements * sizeof(UINT64);
 	m_device->CreateCommittedResource(
-		&timestampDataResourceHeapProperties,
+		&gpuMetricDataResourceHeapProperties,
 		D3D12_HEAP_FLAG_NONE,
-		&timestampDataResourceDesc,
+		&gpuMetricDataResourceDesc,
 		D3D12_RESOURCE_STATE_COMMON,
 		nullptr,
 		IID_PPV_ARGS(gpuMetric.QueryResource.GetAddressOf())

@@ -50,7 +50,7 @@ private:
 	bool CreateRTVAndDescriptorHeap();
 	bool CreateSwapChain();
 	bool CreateTextureResource(Texture& texture);
-	bool CreateTimestampQueryHeapAndResource(Benchmarker::GpuMetric& gpuMetric);
+	bool CreateTimestampQueryHeapAndResource(Benchmarker::GpuMetric& gpuMetric, int numElements = 2);
 	void CreateViewport();
 	bool Reset();
 	int SelectModelLOD(DirectX::XMFLOAT3& cameraPosition, Model& model);
@@ -62,7 +62,7 @@ private:
 
 	std::vector<ID3D12CommandList*> m_allCommandLists{};
 	std::vector<std::thread> m_threads{};
-	int m_currentFrameIndex{};// current render target view we are on
+	int m_currentBackbufferIndex{};// current render target view we are on
 	const static int kFrameBufferCount = 8;
 	const static int kNumCommonCommandLists = 2;
 

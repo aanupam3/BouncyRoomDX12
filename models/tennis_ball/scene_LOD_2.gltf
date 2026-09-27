@@ -3,7 +3,7 @@
     {
       "bufferView": 2,
       "componentType": 5126,
-      "count": 444,
+      "count": 148,
       "max": [
         0.8688669800758362,
         0.8688669800758362,
@@ -20,7 +20,7 @@
       "bufferView": 2,
       "byteOffset": 5328,
       "componentType": 5126,
-      "count": 444,
+      "count": 148,
       "max": [
         1.0,
         1.0,
@@ -36,7 +36,7 @@
     {
       "bufferView": 3,
       "componentType": 5126,
-      "count": 444,
+      "count": 148,
       "max": [
         0.7229135632514954,
         0.9999876022338867,
@@ -54,7 +54,7 @@
     {
       "bufferView": 1,
       "componentType": 5126,
-      "count": 444,
+      "count": 148,
       "max": [
         0.9999690055847168,
         1.0
@@ -68,14 +68,14 @@
     {
       "bufferView": 0,
       "componentType": 5125,
-      "count": 2280,
+      "count": 621,
       "type": "SCALAR"
     },
     {
       "bufferView": 2,
       "byteOffset": 10656,
       "componentType": 5126,
-      "count": 444,
+      "count": 148,
       "max": [
         0.8611350059509277,
         0.8611339926719666,
@@ -92,7 +92,7 @@
       "bufferView": 2,
       "byteOffset": 15984,
       "componentType": 5126,
-      "count": 444,
+      "count": 148,
       "max": [
         1.0,
         1.0,
@@ -109,7 +109,7 @@
       "bufferView": 3,
       "byteOffset": 7104,
       "componentType": 5126,
-      "count": 444,
+      "count": 148,
       "max": [
         0.7229145169258118,
         0.9999876022338867,
@@ -128,7 +128,7 @@
       "bufferView": 1,
       "byteOffset": 3552,
       "componentType": 5126,
-      "count": 444,
+      "count": 148,
       "max": [
         0.9999690055847168,
         1.0
@@ -143,7 +143,7 @@
       "bufferView": 0,
       "byteOffset": 9120,
       "componentType": 5125,
-      "count": 2280,
+      "count": 621,
       "type": "SCALAR"
     }
   ],

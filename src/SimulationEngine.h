@@ -19,6 +19,6 @@ private:
 	// Model -> LOD -> Factors
 	std::unordered_map<std::string, std::vector<float>> m_perModelLodDistances{};
 
-	void SortLODs(Scene& scene);
+	void SortIntoLODBuckets(Scene& scene);
 };
 

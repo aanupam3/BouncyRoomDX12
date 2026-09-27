@@ -83,7 +83,7 @@
     {
       "bufferView": 0,
       "componentType": 5125,
-      "count": 48,
+      "count": 45,
       "type": "SCALAR"
     },
     {
@@ -139,7 +139,7 @@
       "bufferView": 0,
       "byteOffset": 192,
       "componentType": 5125,
-      "count": 24,
+      "count": 21,
       "type": "SCALAR"
     },
     {
@@ -229,7 +229,7 @@
       "bufferView": 0,
       "byteOffset": 288,
       "componentType": 5125,
-      "count": 30,
+      "count": 27,
       "type": "SCALAR"
     },
     {
@@ -285,7 +285,7 @@
       "bufferView": 0,
       "byteOffset": 408,
       "componentType": 5125,
-      "count": 6,
+      "count": 3,
       "type": "SCALAR"
     },
     {
@@ -341,7 +341,7 @@
       "bufferView": 0,
       "byteOffset": 432,
       "componentType": 5125,
-      "count": 72,
+      "count": 69,
       "type": "SCALAR"
     },
     {
@@ -382,7 +382,7 @@
       "bufferView": 0,
       "byteOffset": 720,
       "componentType": 5125,
-      "count": 141,
+      "count": 138,
       "type": "SCALAR"
     },
     {
@@ -423,7 +423,7 @@
       "bufferView": 0,
       "byteOffset": 1284,
       "componentType": 5125,
-      "count": 60,
+      "count": 57,
       "type": "SCALAR"
     },
     {
@@ -464,7 +464,7 @@
       "bufferView": 0,
       "byteOffset": 1524,
       "componentType": 5125,
-      "count": 13248,
+      "count": 13245,
       "type": "SCALAR"
     },
     {
@@ -505,7 +505,7 @@
       "bufferView": 0,
       "byteOffset": 54516,
       "componentType": 5125,
-      "count": 13248,
+      "count": 13245,
       "type": "SCALAR"
     },
     {
@@ -546,7 +546,7 @@
       "bufferView": 0,
       "byteOffset": 107508,
       "componentType": 5125,
-      "count": 141,
+      "count": 138,
       "type": "SCALAR"
     },
     {
@@ -587,7 +587,7 @@
       "bufferView": 0,
       "byteOffset": 108072,
       "componentType": 5125,
-      "count": 60,
+      "count": 57,
       "type": "SCALAR"
     },
     {
@@ -628,7 +628,7 @@
       "bufferView": 0,
       "byteOffset": 108312,
       "componentType": 5125,
-      "count": 13248,
+      "count": 13245,
       "type": "SCALAR"
     },
     {
@@ -669,7 +669,7 @@
       "bufferView": 0,
       "byteOffset": 161304,
       "componentType": 5125,
-      "count": 13248,
+      "count": 13245,
       "type": "SCALAR"
     }
   ],
